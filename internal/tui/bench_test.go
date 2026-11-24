@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattthew/optine/internal/harnessSession"
 )
 
 func benchmarkModel(messages int) Model {
@@ -83,4 +85,23 @@ func BenchmarkViewApprovalHover(b *testing.B) {
 	}
 
 	_ = view
+}
+
+// BenchmarkViewSessionPicker draws the /resume picker over many saved
+// sessions, the frame redrawn on every key while it is open.
+func BenchmarkViewSessionPicker(b *testing.B) {
+	metas := make([]harnessSession.Meta, 300)
+	for i := range metas {
+		metas[i] = harnessSession.Meta{UID: fmt.Sprintf("20260102T030400Z-%08x", i), Model: "qwen3:8b", TotalUserMessages: i, UpdatedAt: time.Unix(int64(i)*3600, 0).UTC()}
+	}
+
+	m := newTestModelAt(120, 40)
+	next, _ := m.Update(pickerOpenMsg{kind: pickerSession, metas: metas, result: make(chan string, 1)})
+	m = next.(Model)
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
 }

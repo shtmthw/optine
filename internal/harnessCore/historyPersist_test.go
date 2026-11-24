@@ -40,7 +40,7 @@ func TestOllamaLoopPersistsFinalAnswer(t *testing.T) {
 	sess.BeginRun()
 	sess.AppendUser("hi")
 
-	out, err := ollamaToolLoop(context.Background(), reader, "test-model", nil, sess, nil)
+	out, err := ollamaToolLoop(context.Background(), reader, "test-model", sess, nil)
 	if err != nil {
 		t.Fatalf("loop: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestVLLMLoopPersistsFinalAnswer(t *testing.T) {
 	sess.BeginRun()
 	sess.AppendUser("hi")
 
-	out, err := openAiToolLoop(context.Background(), reader, "test-model", nil, sess, vLLMChatURL, "", nil)
+	out, err := openAiToolLoop(context.Background(), reader, "test-model", sess, vLLMChatURL, "", nil)
 	if err != nil {
 		t.Fatalf("loop: %v", err)
 	}

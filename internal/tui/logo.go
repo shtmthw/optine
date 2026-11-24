@@ -71,11 +71,6 @@ var logoColors = []lipgloss.Color{"#6B4BEA", "#7D56F4", "#8E68F6", "#9F7BF8", "#
 
 const tagline = "An agent of various features."
 
-var (
-	taglineStyle = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("245"))
-	wordmark     = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7D56F4"))
-)
-
 func joinGlyphs(glyphs [][]string) []string {
 	rows := make([]string, len(glyphs[0]))
 

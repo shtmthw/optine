@@ -34,6 +34,9 @@ func defaultSessionsDir() (string, error) {
 // sessionFile is the on-disk shape. Messages holds the whole conversation in
 // provider-neutral form; the system prompt is stored at top level.
 type sessionFile struct {
+	// Version is the message format (historyVersion); files saved before
+	// it have none.
+	Version      int          `json:"version,omitempty"`
 	UID          string       `json:"uid"`
 	Kind         Kind         `json:"kind"`
 	Provider     string       `json:"provider"`
@@ -78,6 +81,7 @@ func (f sessionFile) compactions() []Compaction {
 
 func toFile(s *Session) sessionFile {
 	f := sessionFile{
+		Version:           historyVersion,
 		UID:               s.UID,
 		Kind:              s.Kind,
 		Provider:          s.Provider,
@@ -277,6 +281,9 @@ func Load(uid string) (*Session, error) {
 
 	// History is provider-neutral, so it survives a Kind change on load.
 	s.Messages = f.Messages
+	if f.Version < historyVersion {
+		classifyLegacy(s.Messages)
+	}
 
 	if err := validateToolPairs(s.Messages); err != nil {
 		return nil, fmt.Errorf("session %s is corrupt: %w", uid, err)

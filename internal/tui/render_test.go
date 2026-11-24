@@ -191,27 +191,27 @@ func TestParseEditInfoRoundTrip(t *testing.T) {
 		"old line\n", "new line\n",
 	)
 
-	info, ok := parseEditInfo(raw)
+	info, ok := harnessTools.ParseEditResult(raw)
 	if !ok {
 		t.Fatalf("parseEditInfo rejected a real EDIT_OK block:\n%s", raw)
 	}
-	if info.path != "/work/a.go" || info.dir != "/work" || info.file != "a.go" {
+	if info.Path != "/work/a.go" || info.Dir != "/work" || info.File != "a.go" {
 		t.Fatalf("headline fields wrong: %+v", info)
 	}
-	if info.startLine != 3 || info.endLine != 4 || info.newCount != 2 {
+	if info.StartLine != 3 || info.EndLine != 4 || info.NewCount != 2 {
 		t.Fatalf("line fields wrong: %+v", info)
 	}
-	if info.bytesBefore != 10 || info.bytesAfter != 22 {
+	if info.BytesBefore != 10 || info.BytesAfter != 22 {
 		t.Fatalf("byte fields wrong: %+v", info)
 	}
-	if len(info.oldText) == 0 || len(info.newText) == 0 {
-		t.Fatalf("bodies not parsed: old=%v new=%v", info.oldText, info.newText)
+	if len(info.OldText) == 0 || len(info.NewText) == 0 {
+		t.Fatalf("bodies not parsed: old=%v new=%v", info.OldText, info.NewText)
 	}
-	if !strings.Contains(info.footer, "changed") {
-		t.Fatalf("footer missing: %q", info.footer)
+	if !strings.Contains(info.Footer, "changed") {
+		t.Fatalf("footer missing: %q", info.Footer)
 	}
 
-	if _, ok := parseEditInfo("WRITE_OK whatever"); ok {
+	if _, ok := harnessTools.ParseEditResult("WRITE_OK whatever"); ok {
 		t.Fatal("a non-EDIT_OK block must not parse as an edit")
 	}
 }
@@ -220,18 +220,18 @@ func TestParseEditInfoRoundTrip(t *testing.T) {
 func TestParseWriteInfoRoundTrip(t *testing.T) {
 	raw := harnessTools.FormatWriteResult("/work/new.txt", "/work", "new.txt", "line one\nline two\n")
 
-	info, ok := parseWriteInfo(raw)
+	info, ok := harnessTools.ParseWriteResult(raw)
 	if !ok {
 		t.Fatalf("parseWriteInfo rejected a real WRITE_OK block:\n%s", raw)
 	}
-	if info.file != "new.txt" || info.lines != 2 {
+	if info.File != "new.txt" || info.Lines != 2 {
 		t.Fatalf("write info wrong: %+v", info)
 	}
-	if len(info.text) == 0 || !strings.Contains(strings.Join(info.text, "\n"), "line one") {
-		t.Fatalf("content not parsed: %v", info.text)
+	if len(info.Text) == 0 || !strings.Contains(strings.Join(info.Text, "\n"), "line one") {
+		t.Fatalf("content not parsed: %v", info.Text)
 	}
 
-	if _, ok := parseWriteInfo("EDIT_OK nope"); ok {
+	if _, ok := harnessTools.ParseWriteResult("EDIT_OK nope"); ok {
 		t.Fatal("an EDIT_OK block must not parse as a write")
 	}
 }
@@ -267,11 +267,11 @@ func TestWritePanelRowsNumbersFromOne(t *testing.T) {
 // renderEditInfo picks side-by-side at width >= 100 and stacked below it, and
 // the header shows the file name at both widths.
 func TestRenderEditInfoWidths(t *testing.T) {
-	info := &editInfo{
-		path: "/work/a.go", dir: "/work", file: "a.go",
-		linesRange: "3-4", startLine: 3, endLine: 4, newCount: 2,
-		bytesBefore: 10, bytesAfter: 22,
-		oldText: []string{"old"}, newText: []string{"new"},
+	info := &harnessTools.EditResult{
+		Path: "/work/a.go", Dir: "/work", File: "a.go",
+		LinesRange: "3-4", StartLine: 3, EndLine: 4, NewCount: 2,
+		BytesBefore: 10, BytesAfter: 22,
+		OldText: []string{"old"}, NewText: []string{"new"},
 	}
 
 	wide := renderEditInfo(info, 120)
@@ -285,7 +285,7 @@ func TestRenderEditInfoWidths(t *testing.T) {
 
 // renderWriteInfo shows the created file name and the new-file banner.
 func TestRenderWriteInfo(t *testing.T) {
-	info := &writeInfo{path: "/work/n.txt", dir: "/work", file: "n.txt", lines: 1, bytes: 4, text: []string{"data"}}
+	info := &harnessTools.WriteResult{Path: "/work/n.txt", Dir: "/work", File: "n.txt", Lines: 1, Bytes: 4, Text: []string{"data"}}
 	out := renderWriteInfo(info, 80)
 	if !strings.Contains(out, "n.txt") || !strings.Contains(out, "NEW FILE") {
 		t.Fatalf("write render wrong:\n%s", out)

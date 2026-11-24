@@ -276,8 +276,8 @@ func TestSingleSummaryFileLoadsAsCompactionOne(t *testing.T) {
 	if !slices.Equal(loaded.Compactions, want) {
 		t.Fatalf("compactions = %+v, want %+v", loaded.Compactions, want)
 	}
-	if _, err := ReconstructSession(loaded); err != nil {
-		t.Fatalf("the loaded session cannot be reconstructed: %v", err)
+	if err := loaded.ValidateCompaction(); err != nil {
+		t.Fatalf("the loaded compaction does not fit its history: %v", err)
 	}
 
 	if err := Commit(loaded); err != nil {

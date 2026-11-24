@@ -11,18 +11,6 @@ import (
 // Every tool call shows its name in bold grey. bash, read_file and web_search
 // add a colored block: the call is the block title and its result the body.
 
-var (
-	toolNameStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(lipgloss.Color("245"))
-
-	bashTitleStyle = editTitleBase.Background(lipgloss.Color("237"))
-	bashBodyStyle  = editBodyBase.Background(lipgloss.Color("237"))
-
-	webTitleStyle = editTitleBase.Foreground(lipgloss.Color("11")).Background(lipgloss.Color("58"))
-	webBodyStyle  = editBodyBase.Background(lipgloss.Color("58"))
-)
-
 type toolCall struct {
 	name string
 	args map[string]any
@@ -59,11 +47,11 @@ func (c toolCall) hidesResult() bool {
 func (c toolCall) styles() (title, body lipgloss.Style) {
 	switch c.name {
 	case "bash":
-		return bashTitleStyle, bashBodyStyle
+		return greyTitleStyle, greyBodyStyle
 	case "web_search":
 		return webTitleStyle, webBodyStyle
 	default:
-		return editNewTitleStyle, editNewStyle
+		return newTitleStyle, newPanelStyle
 	}
 }
 

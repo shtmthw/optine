@@ -1,9 +1,6 @@
 package harnessSession
 
-import (
-	"encoding/json"
-	"strings"
-)
+import "strings"
 
 // TranscriptRole is the display role of one previous turn.
 type TranscriptRole string
@@ -22,14 +19,6 @@ type TranscriptEntry struct {
 	Content string
 }
 
-// Retry corrections are loop plumbing, not conversation; keep in sync with
-// harnessCore's malformed-reply notices.
-const (
-	nativeRetryPrefix   = "Your last reply wasn't usable JSON"
-	envelopeRetryPrefix = "Your last reply was not a valid tool-call envelope."
-	toolArgsRetryPrefix = "Your last tool call was not usable:"
-)
-
 // Transcript projects stored history into user, assistant and tool messages.
 func (s *Session) Transcript() []TranscriptEntry {
 	if s == nil {
@@ -39,6 +28,8 @@ func (s *Session) Transcript() []TranscriptEntry {
 	return transcriptOf(s.Messages)
 }
 
+// transcriptOf shows each message by its kind. Tool calls wait in pending
+// until their result arrives, so a call and its result show together.
 func transcriptOf(messages []Message) []TranscriptEntry {
 	entries := make([]TranscriptEntry, 0, len(messages))
 	pending := make([]TranscriptEntry, 0, 4)
@@ -50,115 +41,73 @@ func transcriptOf(messages []Message) []TranscriptEntry {
 		pendingNames = pendingNames[:0]
 	}
 
-	popPending := func() (TranscriptEntry, string, bool) {
+	// popCall shows the oldest call still waiting for its result and returns
+	// its tool name, "" when none waits.
+	popCall := func() string {
 		if len(pending) == 0 {
-			return TranscriptEntry{}, "", false
+			return ""
 		}
-		entry := pending[0]
+		entries = append(entries, pending[0])
 		name := pendingNames[0]
 		pending = pending[1:]
 		pendingNames = pendingNames[1:]
-		return entry, name, true
+		return name
 	}
 
 	for _, msg := range messages {
-		if msg.Role == "user" && isRetryNotice(msg.Content) {
+		switch {
+		case msg.Kind == KindRetry:
 			continue
-		}
 
-		if msg.Role == "user" && strings.TrimSpace(msg.Content) == InterruptedNotice {
+		case msg.Kind == KindInterrupt:
 			flushCalls()
 			entries = append(entries, TranscriptEntry{Role: TranscriptEvent, Content: InterruptedNotice})
-			continue
-		}
 
-		if msg.Role == "user" {
-			if tool, result, ok := envelopeToolResult(msg.Content); ok {
-				if entry, _, ok := popPending(); ok {
-					entries = append(entries, entry)
-				}
-				entries = append(entries, TranscriptEntry{
-					Role:    TranscriptToolResult,
-					Content: formatToolResult(tool, result),
-				})
-				continue
+		case msg.Kind == KindToolResult:
+			// An envelope result names its own tool.
+			popCall()
+			entries = append(entries, TranscriptEntry{Role: TranscriptToolResult, Content: formatToolResult(msg.Tool, msg.Content)})
+
+		case msg.Role == "tool":
+			// A native result takes the name of the call it answers.
+			name := popCall()
+			entries = append(entries, TranscriptEntry{Role: TranscriptToolResult, Content: formatToolResult(name, msg.Content)})
+
+		case msg.Kind == KindNote:
+			flushCalls()
+			if strings.TrimSpace(msg.Content) != "" {
+				entries = append(entries, TranscriptEntry{Role: TranscriptEvent, Content: msg.Content})
 			}
-		}
 
-		if msg.Role == "tool" {
-			name := ""
-			if entry, callName, ok := popPending(); ok {
-				entries = append(entries, entry)
-				name = callName
+		case msg.Kind == KindEnvelope:
+			flushCalls()
+			envelope, err := ParseEnvelope(msg.Content)
+			switch {
+			case err != nil:
+				entries = append(entries, TranscriptEntry{Role: TranscriptAssistant, Content: msg.Content})
+			case envelope.Type == "final_answer":
+				entries = append(entries, TranscriptEntry{Role: TranscriptAssistant, Content: envelope.Content})
+			default:
+				pending = append(pending, TranscriptEntry{Role: TranscriptToolCall, Content: formatToolCall(envelope.Tool, envelope.Arguments)})
+				pendingNames = append(pendingNames, envelope.Tool)
 			}
-			entries = append(entries, TranscriptEntry{
-				Role:    TranscriptToolResult,
-				Content: formatToolResult(name, msg.Content),
-			})
-			continue
-		}
 
-		if msg.Role == "assistant" && len(msg.ToolCalls) == 0 {
-			switch envelopeType(msg.Content) {
-			case "final_answer":
-				flushCalls()
-				content, ok := envelopeAnswer(msg.Content)
-				if ok {
-					entries = append(entries, TranscriptEntry{
-						Role:    TranscriptAssistant,
-						Content: content,
-					})
-				}
-				continue
-
-			case "tool_call":
-				flushCalls()
-				tool, arguments, ok := envelopeToolCall(msg.Content)
-				if !ok {
-					entries = append(entries, TranscriptEntry{
-						Role:    TranscriptToolCall,
-						Content: msg.Content,
-					})
-					continue
-				}
-				pending = append(pending, TranscriptEntry{
-					Role:    TranscriptToolCall,
-					Content: formatToolCall(tool, arguments),
-				})
-				pendingNames = append(pendingNames, tool)
-				continue
-			}
-		}
-
-		if len(msg.ToolCalls) > 0 {
+		case len(msg.ToolCalls) > 0:
 			flushCalls()
 			if msg.Role == "assistant" && strings.TrimSpace(msg.Content) != "" {
-				entries = append(entries, TranscriptEntry{
-					Role:    TranscriptAssistant,
-					Content: msg.Content,
-				})
+				entries = append(entries, TranscriptEntry{Role: TranscriptAssistant, Content: msg.Content})
 			}
-
 			for _, tool := range msg.ToolCalls {
-				pending = append(pending, TranscriptEntry{
-					Role:    TranscriptToolCall,
-					Content: formatToolCall(tool.Name, tool.Arguments),
-				})
+				pending = append(pending, TranscriptEntry{Role: TranscriptToolCall, Content: formatToolCall(tool.Name, tool.Arguments)})
 				pendingNames = append(pendingNames, tool.Name)
 			}
-			continue
-		}
 
-		flushCalls()
-		role, ok := transcriptRole(msg.Role, msg.Content)
-		if !ok {
-			continue
+		default:
+			flushCalls()
+			if role, ok := transcriptRole(msg.Role, msg.Content); ok {
+				entries = append(entries, TranscriptEntry{Role: role, Content: msg.Content})
+			}
 		}
-
-		entries = append(entries, TranscriptEntry{
-			Role:    role,
-			Content: msg.Content,
-		})
 	}
 
 	flushCalls()
@@ -179,50 +128,4 @@ func transcriptRole(role, content string) (TranscriptRole, bool) {
 	default:
 		return "", false
 	}
-}
-
-func isRetryNotice(content string) bool {
-	content = strings.TrimSpace(content)
-
-	return strings.HasPrefix(content, nativeRetryPrefix) ||
-		strings.HasPrefix(content, envelopeRetryPrefix) ||
-		strings.HasPrefix(content, toolArgsRetryPrefix)
-}
-
-func stripEnvelopeFences(raw string) string {
-	raw = strings.TrimSpace(raw)
-	raw = strings.TrimPrefix(raw, "```json")
-	raw = strings.TrimPrefix(raw, "```")
-	raw = strings.TrimSuffix(raw, "```")
-
-	return strings.TrimSpace(raw)
-}
-
-func envelopeType(raw string) string {
-	var envelope struct {
-		Type string `json:"type"`
-	}
-
-	if err := json.Unmarshal([]byte(stripEnvelopeFences(raw)), &envelope); err != nil {
-		return ""
-	}
-
-	return envelope.Type
-}
-
-// envelopeAnswer returns the content of a final_answer envelope.
-func envelopeAnswer(raw string) (string, bool) {
-	var envelope struct {
-		Type    string `json:"type"`
-		Content string `json:"content"`
-	}
-
-	if err := json.Unmarshal([]byte(stripEnvelopeFences(raw)), &envelope); err != nil {
-		return "", false
-	}
-	if envelope.Type != "final_answer" || strings.TrimSpace(envelope.Content) == "" {
-		return "", false
-	}
-
-	return envelope.Content, true
 }

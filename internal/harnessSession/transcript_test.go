@@ -16,6 +16,9 @@ func TestTranscriptKeepsToolTraffic(t *testing.T) {
 		},
 	}
 
+	// Stored the way files were before message kinds; Load classifies them.
+	classifyLegacy(sess.Messages)
+
 	entries := sess.Transcript()
 
 	if len(entries) != 5 {
@@ -90,6 +93,9 @@ func TestEnvelopeTranscriptUnwrapsToolTraffic(t *testing.T) {
 		},
 	}
 
+	// Stored the way files were before message kinds; Load classifies them.
+	classifyLegacy(sess.Messages)
+
 	entries := sess.Transcript()
 
 	want := []TranscriptEntry{
@@ -116,6 +122,9 @@ func TestEnvelopeTranscriptStripsToolResultFooter(t *testing.T) {
 			{Role: "user", Content: "TOOL_RESULT\ntool: bash\n\nresult:\nline one\nline two\n\nUse this result to continue solving the user's request. More instructions."},
 		},
 	}
+
+	// Stored the way files were before message kinds; Load classifies them.
+	classifyLegacy(sess.Messages)
 
 	entries := sess.Transcript()
 
@@ -166,6 +175,9 @@ func TestEnvelopeTranscriptEmptyToolResult(t *testing.T) {
 			{Role: "user", Content: "TOOL_RESULT\ntool: bash\n\nresult:"},
 		},
 	}
+
+	// Stored the way files were before message kinds; Load classifies them.
+	classifyLegacy(sess.Messages)
 
 	entries := sess.Transcript()
 

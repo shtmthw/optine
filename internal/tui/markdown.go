@@ -239,7 +239,7 @@ func mergeInline(base lipgloss.Style, rn textRun) lipgloss.Style {
 		s = s.Italic(true)
 	}
 	if rn.code {
-		s = s.Foreground(lipgloss.Color("231")).Background(lipgloss.Color("237"))
+		s = s.Foreground(colorWhite).Background(colorGreyFill)
 	}
 	return s
 }
@@ -279,95 +279,92 @@ func renderAgentContent(content string, width int) string {
 	if width < minWrapWidth {
 		return agentStyle.Render(content)
 	}
-	var b strings.Builder
+
+	var out []string
 	inFence := false
 	fenceLang := ""
 	var fenceLines []string
 	blankRun := 0
-	first := true
-	emit := func(s string) {
-		if !first {
-			b.WriteString("\n")
-		}
-		first = false
-		b.WriteString(s)
-	}
+
 	flushFence := func() {
 		title := fenceLang
 		if title == "" {
 			title = "code"
 		}
-		emit(codeBlockTitleStyle.Width(width).Render(title))
-		emit(codeBlockStyle.Width(width).Render(strings.Join(fenceLines, "\n")))
+		out = append(out,
+			codeBlockTitleStyle.Width(width).Render(title),
+			codeBlockStyle.Width(width).Render(strings.Join(fenceLines, "\n")),
+		)
 		fenceLines = nil
 	}
+
 	for i, lines := 0, strings.Split(content, "\n"); i < len(lines); i++ {
 		line := lines[i]
 		trimmed := strings.TrimLeft(line, " \t")
+
 		if !inFence {
 			if table, next, ok := tryTableBlock(lines, i, width); ok {
 				blankRun = 0
-				emit(table)
+				out = append(out, table)
 				i = next - 1
 				continue
 			}
 		}
+
 		if strings.HasPrefix(trimmed, "```") {
-			if !inFence {
-				inFence = true
+			if inFence {
+				flushFence()
+			} else {
 				fenceLang = strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
 				fenceLines = nil
-			} else {
-				inFence = false
-				flushFence()
 			}
+			inFence = !inFence
 			blankRun = 0
 			continue
 		}
+
 		if inFence {
 			fenceLines = append(fenceLines, truncateLine(line, width-2))
 			continue
 		}
+
 		if strings.TrimSpace(line) == "" {
 			blankRun++
-			if blankRun > 1 {
-				continue
+			if blankRun == 1 {
+				out = append(out, "")
 			}
-			emit("")
 			continue
 		}
 		blankRun = 0
-		// renderProse wraps each <br> part continuously (no blank between).
-		renderProse := func(text string, base lipgloss.Style) {
-			for _, part := range splitBreaks(text) {
-				for _, wl := range wrapRuns(parseInline(part), width) {
-					emit(renderRunLine(wl, base))
-				}
-			}
-		}
+
 		switch {
 		case strings.HasPrefix(trimmed, ">"):
-			q := strings.TrimLeft(trimmed[1:], " ")
-			for _, part := range splitBreaks(q) {
-				for _, wl := range wrapRuns(parseInline(part), width-2) {
-					emit(editDividerStyle.Render("│ ") + renderRunLine(wl, quoteTextBase))
-				}
-			}
+			out = appendWrapped(out, strings.TrimLeft(trimmed[1:], " "), width-2, accentStyle.Render("│ "), quoteTextBase)
 		case strings.HasPrefix(trimmed, "#"):
-			h := strings.TrimLeft(strings.TrimLeft(trimmed, "#"), " ")
-			for _, part := range splitBreaks(h) {
-				for _, wl := range wrapRuns(parseInline(part), width) {
-					emit(renderRunLine(wl, headingStyle))
-				}
-			}
+			out = appendWrapped(out, strings.TrimLeft(strings.TrimLeft(trimmed, "#"), " "), width, "", headingStyle)
 		default:
-			renderProse(line, agentTextBase)
+			out = appendWrapped(out, line, width, "", agentStyle)
 		}
 	}
+
 	if inFence {
 		flushFence() // unclosed fence still renders as a panel
 	}
-	return b.String()
+
+	return strings.Join(out, "\n")
+}
+
+// appendWrapped adds markdown text to out as wrapped visual lines in base,
+// each after prefix. Every <br> part wraps on its own, with no blank line
+// between parts.
+func appendWrapped(out []string, text string, width int, prefix string, base lipgloss.Style) []string {
+	for _, part := range splitBreaks(text) {
+		for _, wl := range wrapRuns(parseInline(part), width) {
+			out = append(out, prefix+renderRunLine(wl, base))
+		}
+	}
+
+	return out
 }
 
 // renderPlainWrapped wraps non-agent text (user input echo, errors, plain
@@ -377,25 +374,19 @@ func renderPlainWrapped(content string, width int, style lipgloss.Style, firstPr
 	if width < minWrapWidth {
 		return style.Render(firstPrefix + content)
 	}
-	var b strings.Builder
-	first := true
-	emit := func(s string) {
-		if !first {
-			b.WriteString("\n")
-		}
-		first = false
-		b.WriteString(s)
-	}
+
+	var out []string
 	for _, line := range strings.Split(content, "\n") {
 		if strings.TrimSpace(line) == "" {
-			emit("")
+			out = append(out, "")
 			continue
 		}
 		prefix := firstPrefix
 		for _, wl := range wrapWords(line, width-runeLen(prefix)) {
-			emit(style.Render(prefix + wl))
+			out = append(out, style.Render(prefix+wl))
 			prefix = restPrefix
 		}
 	}
-	return b.String()
+
+	return strings.Join(out, "\n")
 }

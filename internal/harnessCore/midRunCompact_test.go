@@ -3,6 +3,7 @@ package harnessCore
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +47,34 @@ func (l *requestLog) all() []string {
 	return append([]string(nil), l.bodies...)
 }
 
+// requestRoles returns the roles of a logged request's messages, in order,
+// and the system message's content. Ollama and the OpenAI shape both send a
+// "messages" array of role/content objects.
+func requestRoles(t *testing.T, body string) ([]string, string) {
+	t.Helper()
+
+	var req struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("decode request: %v\n%s", err, body)
+	}
+
+	var roles []string
+	system := ""
+	for _, msg := range req.Messages {
+		roles = append(roles, msg.Role)
+		if msg.Role == "system" {
+			system = msg.Content
+		}
+	}
+
+	return roles, system
+}
+
 // recordingServer answers request n (1-based) with body(n) and logs the
 // request. It points one endpoint var at the server and restores it after.
 func recordingServer(t *testing.T, urlVar *string, body func(call int) string) *requestLog {
@@ -80,7 +109,7 @@ var midRunLoops = []struct {
 	urlVar   *string
 	toolCall func() string
 	final    func() string
-	run      func(reSess, sess *harnessSession.Session, compact CompactFunc) (string, error)
+	run      func(sess *harnessSession.Session, compact CompactFunc) (string, error)
 }{
 	{
 		name:     "ollama native",
@@ -88,8 +117,8 @@ var midRunLoops = []struct {
 		urlVar:   &ollamaChatURL,
 		toolCall: ollamaNativeToolCall,
 		final:    ollamaNativeFinalAnswer,
-		run: func(reSess, sess *harnessSession.Session, compact CompactFunc) (string, error) {
-			return ollamaToolLoop(context.Background(), bufio.NewReader(strings.NewReader("")), "test-model", reSess, sess, compact)
+		run: func(sess *harnessSession.Session, compact CompactFunc) (string, error) {
+			return ollamaToolLoop(context.Background(), bufio.NewReader(strings.NewReader("")), "test-model", sess, compact)
 		},
 	},
 	{
@@ -98,8 +127,8 @@ var midRunLoops = []struct {
 		urlVar:   &vLLMChatURL,
 		toolCall: vllmNativeToolCall,
 		final:    vllmNativeFinalAnswer,
-		run: func(reSess, sess *harnessSession.Session, compact CompactFunc) (string, error) {
-			return openAiToolLoop(context.Background(), bufio.NewReader(strings.NewReader("")), "test-model", reSess, sess, vLLMChatURL, "", compact)
+		run: func(sess *harnessSession.Session, compact CompactFunc) (string, error) {
+			return openAiToolLoop(context.Background(), bufio.NewReader(strings.NewReader("")), "test-model", sess, vLLMChatURL, "", compact)
 		},
 	},
 	{
@@ -108,8 +137,8 @@ var midRunLoops = []struct {
 		urlVar:   &ollamaChatURL,
 		toolCall: func() string { return ollamaEnvelopeBody(envelopeToolCall) },
 		final:    func() string { return ollamaEnvelopeBody(envelopeFinalAnswer) },
-		run: func(reSess, sess *harnessSession.Session, compact CompactFunc) (string, error) {
-			return nonNativeAgentCall(context.Background(), reSess, sess, bufio.NewReader(strings.NewReader("")), "Ollama", "test-model", compact)
+		run: func(sess *harnessSession.Session, compact CompactFunc) (string, error) {
+			return nonNativeAgentCall(context.Background(), sess, bufio.NewReader(strings.NewReader("")), "Ollama", "test-model", compact)
 		},
 	},
 }
@@ -134,26 +163,18 @@ func twoTurnSession(t *testing.T, kind harnessSession.Kind) *harnessSession.Sess
 
 // compactTurnOne stands in for the cli package's compaction: it leaves sess
 // the way the real one does (compaction #1, cleared prompt size) with the
-// first turn compacted, and returns the reconstructed session.
-func compactTurnOne(t *testing.T, sess *harnessSession.Session) *harnessSession.Session {
-	t.Helper()
-
+// first turn compacted.
+func compactTurnOne(sess *harnessSession.Session) {
 	sess.AddCompaction(compactedMarker, 1)
 	sess.LastPromptTokens = 0
-
-	reSess, err := harnessSession.ReconstructSession(sess)
-	if err != nil {
-		t.Fatalf("reconstruct: %v", err)
-	}
-
-	return reSess
 }
 
 // A run whose requests outgrow the context window is compacted between two
-// requests and then carries on by itself, on the reconstructed session. Both
-// tool-calling responses report a nearly full window, but the cutoff cannot
-// move during a run, so only the first one triggers a compaction.
-func TestMidRunCompactionContinuesOnReconstructedSession(t *testing.T) {
+// requests and then carries on by itself, its next requests cut from the
+// compacted session. Both tool-calling responses report a nearly full window,
+// but midRunCompact tries once per run, so only the first one triggers a
+// compaction.
+func TestMidRunCompactionAppliesToTheNextRequest(t *testing.T) {
 	for _, loop := range midRunLoops {
 		t.Run(loop.name, func(t *testing.T) {
 			log := recordingServer(t, loop.urlVar, func(call int) string {
@@ -166,14 +187,11 @@ func TestMidRunCompactionContinuesOnReconstructedSession(t *testing.T) {
 
 			sess := twoTurnSession(t, loop.kind)
 
-			var reSess *harnessSession.Session
 			compactions := 0
 
-			out, err := loop.run(nil, sess, func() *harnessSession.Session {
+			out, err := loop.run(sess, func() {
 				compactions++
-				reSess = compactTurnOne(t, sess)
-
-				return reSess
+				compactTurnOne(sess)
 			})
 			if err != nil || out != "done" {
 				t.Fatalf("run did not finish after compacting: out=%q err=%v", out, err)
@@ -193,15 +211,22 @@ func TestMidRunCompactionContinuesOnReconstructedSession(t *testing.T) {
 				if !strings.Contains(body, compactedMarker) || strings.Contains(body, firstTurnAnswer) {
 					t.Fatalf("request %d should carry the summary in place of turn one:\n%s", i+2, body)
 				}
+				// The summary rides in the system message, so the conversation
+				// still opens with the user.
+				roles, system := requestRoles(t, body)
+				if len(roles) < 2 || roles[0] != "system" || roles[1] != "user" || !strings.Contains(system, compactedMarker) {
+					t.Fatalf("request %d roles = %v, want system (with the summary) then user:\n%s", i+2, roles, body)
+				}
 			}
 
-			// What the run added after the compaction is in both histories;
-			// the reconstructed one is shorter by turn one, less its summary.
-			if got, want := len(reSess.Messages), len(sess.Messages)-1; got != want {
-				t.Fatalf("reconstructed session has %d messages, want %d", got, want)
+			// The model is now sent everything but turn one, whose summary is
+			// in the system prompt instead, and that includes the final answer.
+			sent := sess.ModelMessages()
+			if got, want := len(sent), len(sess.Messages)-2; got != want {
+				t.Fatalf("the model is sent %d messages, want %d", got, want)
 			}
-			if a, b := reSess.Messages[len(reSess.Messages)-1], sess.Messages[len(sess.Messages)-1]; a.Content != b.Content {
-				t.Fatalf("final answer missing from the reconstructed session: %q vs %q", a.Content, b.Content)
+			if a, b := sent[len(sent)-1], sess.Messages[len(sess.Messages)-1]; a.Content != b.Content {
+				t.Fatalf("final answer missing from what the model is sent: %q vs %q", a.Content, b.Content)
 			}
 		})
 	}
@@ -222,11 +247,7 @@ func TestNoMidRunCompactionBeforeFirstRequest(t *testing.T) {
 
 			compactions := 0
 
-			out, err := loop.run(nil, sess, func() *harnessSession.Session {
-				compactions++
-
-				return nil
-			})
+			out, err := loop.run(sess, func() { compactions++ })
 			if err != nil || out != "done" {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
@@ -240,8 +261,8 @@ func TestNoMidRunCompactionBeforeFirstRequest(t *testing.T) {
 	}
 }
 
-// A compaction that compacts nothing hands back the session it was given. The
-// run goes on with the full history and does not ask again.
+// A compaction that compacts nothing leaves the session as it was. The run
+// goes on with the full history and does not ask again.
 func TestFailedMidRunCompactionKeepsRunGoing(t *testing.T) {
 	for _, loop := range midRunLoops {
 		t.Run(loop.name, func(t *testing.T) {
@@ -256,11 +277,7 @@ func TestFailedMidRunCompactionKeepsRunGoing(t *testing.T) {
 			sess := twoTurnSession(t, loop.kind)
 			compactions := 0
 
-			out, err := loop.run(nil, sess, func() *harnessSession.Session {
-				compactions++
-
-				return nil
-			})
+			out, err := loop.run(sess, func() { compactions++ })
 			if err != nil || out != "done" {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
@@ -294,7 +311,7 @@ func TestNoCallbackNoMidRunCompaction(t *testing.T) {
 				return loop.final()
 			})
 
-			out, err := loop.run(nil, twoTurnSession(t, loop.kind), nil)
+			out, err := loop.run(twoTurnSession(t, loop.kind), nil)
 			if err != nil || out != "done" {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
@@ -305,10 +322,9 @@ func TestNoCallbackNoMidRunCompaction(t *testing.T) {
 	}
 }
 
-// A first compaction in the middle of a run gives AgentLoop a reconstructed
-// session it did not start with. Interrupting right after it must put the
-// notice on that session, and the run must still be saved.
-func TestAgentLoopFollowsMidRunCompaction(t *testing.T) {
+// Interrupting right after a first compaction in the middle of a run must put
+// the notice where the model will see it, and the run must still be saved.
+func TestAgentLoopInterruptAfterMidRunCompaction(t *testing.T) {
 	sess := interruptEnv(t)
 	addFirstTurn(sess)
 
@@ -319,26 +335,26 @@ func TestAgentLoopFollowsMidRunCompaction(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var reSess *harnessSession.Session
+	compacted := false
 
-	_, err := AgentLoop(ctx, nil, sess,
+	_, err := AgentLoop(ctx, sess,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: true},
 		"second question", bufio.NewReader(strings.NewReader("")),
-		func() *harnessSession.Session {
-			reSess = compactTurnOne(t, sess)
+		func() {
+			compactTurnOne(sess)
+			compacted = true
 			// The user stops the run while it is compacting.
 			cancel()
-
-			return reSess
 		})
 	if !errors.Is(err, ErrInterrupted) {
 		t.Fatalf("err = %v, want ErrInterrupted", err)
 	}
-	if reSess == nil {
+	if !compacted {
 		t.Fatal("the run never compacted")
 	}
-	if last := reSess.Messages[len(reSess.Messages)-1]; last.Content != harnessSession.InterruptedNotice {
-		t.Fatalf("interrupt notice missing from the reconstructed session: %+v", last)
+	sent := sess.ModelMessages()
+	if last := sent[len(sent)-1]; last.Kind != harnessSession.KindInterrupt || last.Content != harnessSession.InterruptedNotice {
+		t.Fatalf("interrupt notice missing from what the model is sent: %+v", last)
 	}
 
 	loaded, err := harnessSession.Load(sess.UID)

@@ -77,8 +77,7 @@ var Bash = NativeTypeTool{Type: "function",
 			"uses $(...), backticks, variables, loops, if statements, subshells, heredocs, " +
 			"background jobs (&) or brace expansion like {a,b}. " +
 			"Every call starts in the workspace root, and cd does not carry over to the next call. " +
-			"To create or change the contents of a file, use simple commands with redirects " +
-			"(echo ... > file, cat >> file). " +
+			"To create a file use write_file, and to change one use edit_file. " +
 			"Some commands need the user's approval. If a command is denied, do not retry it unchanged.",
 		Parameters: NativeTypeParameters{
 			Type: "object",
@@ -94,7 +93,7 @@ var Bash = NativeTypeTool{Type: "function",
 				},
 				"timeout_ms": {
 					Type:        "integer",
-					Description: "Optional timeout in milliseconds. Default 30000, maximum 3600000 (60 minutes). Set it for installs, builds and downloads; run servers or watch modes in the background instead.",
+					Description: "Optional timeout in milliseconds. Default 30000, maximum 3600000 (60 minutes). Set it for installs, builds and downloads. Servers and watch modes cannot be left running: background jobs are rejected and every command is stopped at its timeout.",
 				},
 			},
 			Required: []string{"command"},

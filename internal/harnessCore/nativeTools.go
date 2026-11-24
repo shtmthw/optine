@@ -76,44 +76,35 @@ var providerHTTPClient = &http.Client{
 }
 
 // nativeToolAgentCall dispatches to the loop for the selected provider.
-func NativeToolAgentCall(ctx context.Context, reSess, sess *harnessSession.Session, reader *bufio.Reader, provider string, modelName string, compact CompactFunc) (string, error) {
+func NativeToolAgentCall(ctx context.Context, sess *harnessSession.Session, reader *bufio.Reader, provider string, modelName string, compact CompactFunc) (string, error) {
 	switch provider {
 	case "Ollama":
-		return ollamaToolLoop(ctx, reader, modelName, reSess, sess, compact)
+		return ollamaToolLoop(ctx, reader, modelName, sess, compact)
 
 	case "vLLM":
-		return openAiToolLoop(ctx, reader, modelName, reSess, sess, vLLMChatURL, "", compact)
+		return openAiToolLoop(ctx, reader, modelName, sess, vLLMChatURL, "", compact)
 
 	case "Openrouter":
 		key, err := harnessPermissions.GetAPIKey("openrouter")
 		if err != nil {
 			return "", err
 		}
-		return openAiToolLoop(ctx, reader, modelName, reSess, sess, openRouterChatURL, key, compact)
+		return openAiToolLoop(ctx, reader, modelName, sess, openRouterChatURL, key, compact)
 
 	default:
 		return "", fmt.Errorf("unsupported provider %q", provider)
 	}
 }
 
-func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string, reSess, sess *harnessSession.Session, compact CompactFunc) (string, error) {
-
-	history := &sess.Messages
-
+func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string, sess *harnessSession.Session, compact CompactFunc) (string, error) {
 	effort := wireEffort("Ollama", sess.EffortSupport, sess.Effort)
 	turns := baseTurns
 	badBodies := 0
 	triedCompact := false
-	var err error
 
 	for turn := 0; turn < turns; turn++ {
 		var response dataTypes.NativeToolChatResponse
-		if sess.IsCompacted() {
-			err = postJSON(ctx, ollamaChatURL, produceOllamaReqBody(reSess.Messages, modelName, sess.SystemPrompt, effort), &response)
-
-		} else {
-			err = postJSON(ctx, ollamaChatURL, produceOllamaReqBody(*history, modelName, sess.SystemPrompt, effort), &response)
-		}
+		err := postJSON(ctx, ollamaChatURL, produceOllamaReqBody(sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), effort), &response)
 		if err != nil {
 			if errors.Is(err, ErrMalformedJSON) {
 				correction, abort := handleMalformedBody(&badBodies, err)
@@ -122,12 +113,7 @@ func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 				}
 				turns = extendTurns(turns)
 				log.Printf("ollama turn %d: malformed body (%d/%d), asking model to re-issue", turn+1, badBodies, maxBadBodies)
-				*history = append(*history, harnessSession.Message{Role: "user", Content: correction})
-
-				if sess.IsCompacted() {
-					reSess.Messages = append(reSess.Messages, harnessSession.Message{Role: "user", Content: correction})
-				}
-
+				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
 			}
 			return "", err
@@ -143,65 +129,32 @@ func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 			}
 
 			// Persist the final answer too.
-			*history = append(*history, reply)
-			if sess.IsCompacted() {
-				reSess.Messages = append(reSess.Messages, reply)
-			}
+			sess.Messages = append(sess.Messages, reply)
 			return reply.Content, nil
 		}
 
 		harnessSession.NotifyAssistant(reply.Content)
-
-		// Append the tool request and all results as one block.
-		results := make([]string, len(reply.ToolCalls))
-
-		for i, toolCall := range reply.ToolCalls {
-			results[i] = runTool(ctx, reader, toolCall.Name, toolCall.Arguments)
-		}
-
-		block := make([]harnessSession.Message, 0, 1+len(reply.ToolCalls))
-		block = append(block, reply)
-
-		for i, toolCall := range reply.ToolCalls {
-			block = append(block, harnessSession.Message{
-				Role:       "tool",
-				ToolCallID: toolCall.ID,
-				Content:    results[i],
-			})
-		}
+		runToolBlock(ctx, reader, sess, reply)
 		turns = extendTurns(turns)
-		*history = append(*history, block...)
-		if sess.IsCompacted() {
-			reSess.Messages = append(reSess.Messages, block...)
-		}
 
 		// The run goes on with another request; compact first if the last
 		// one filled most of the context window.
-		reSess = midRunCompact(sess, reSess, compact, &triedCompact)
+		midRunCompact(sess, compact, &triedCompact)
 	}
 
 	return "", ErrMaxInferenceCalls
 }
 
-func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string, reSess, sess *harnessSession.Session, chatURL string, apiKey string, compact CompactFunc) (string, error) {
-
-	history := &sess.Messages
+func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string, sess *harnessSession.Session, chatURL string, apiKey string, compact CompactFunc) (string, error) {
 	// vLLM and OpenRouter share this loop; the session says which one runs.
 	effort := wireEffort(sess.Provider, sess.EffortSupport, sess.Effort)
 
 	turns := baseTurns
 	badBodies := 0
 	triedCompact := false
-	var err error
 	for turn := 0; turn < turns; turn++ {
 		var response dataTypes.OpenAIChatResponse
-
-		if sess.IsCompacted() {
-			err = postJSONAuthorized(ctx, chatURL, apiKey, produceOpenAIReqBody(reSess.Messages, modelName, sess.SystemPrompt, effort), &response)
-		} else {
-			err = postJSONAuthorized(ctx, chatURL, apiKey, produceOpenAIReqBody(*history, modelName, sess.SystemPrompt, effort), &response)
-		}
-
+		err := postJSONAuthorized(ctx, chatURL, apiKey, produceOpenAIReqBody(sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), effort), &response)
 		if err != nil {
 			if errors.Is(err, ErrMalformedJSON) {
 				correction, abort := handleMalformedBody(&badBodies, err)
@@ -210,10 +163,7 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 				}
 				turns = extendTurns(turns)
 				log.Printf("openai turn %d: malformed body (%d/%d), asking model to re-issue", turn, badBodies, maxBadBodies)
-				*history = append(*history, harnessSession.Message{Role: "user", Content: correction})
-				if sess.IsCompacted() {
-					reSess.Messages = append(reSess.Messages, harnessSession.Message{Role: "user", Content: correction})
-				}
+				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
 			}
 			return "", err
@@ -226,7 +176,7 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 
 		// Tool arguments arrive as a JSON string the model wrote itself, so a
 		// broken one counts against the same malformed budget as a bad body.
-		reply, arguments, err := messageFromOpenAI(response.Choices[0].Message)
+		reply, err := messageFromOpenAI(response.Choices[0].Message)
 		if err != nil {
 			_, abort := handleMalformedBody(&badBodies, fmt.Errorf("%w: %w", ErrMalformedJSON, err))
 			if abort != nil {
@@ -234,10 +184,7 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 			}
 			turns = extendTurns(turns)
 			log.Printf("openai turn %d: malformed tool arguments (%d/%d), asking model to re-issue", turn, badBodies, maxBadBodies)
-			*history = append(*history, harnessSession.Message{Role: "user", Content: correctionForBadToolArguments(err)})
-			if sess.IsCompacted() {
-				reSess.Messages = append(reSess.Messages, harnessSession.Message{Role: "user", Content: correctionForBadToolArguments(err)})
-			}
+			sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correctionForBadToolArguments(err)))
 			continue
 		}
 		// Reset only once both the body and the tool arguments decoded.
@@ -251,45 +198,38 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 			}
 
 			// Persist the final answer too.
-			*history = append(*history, reply)
-			if sess.IsCompacted() {
-				reSess.Messages = append(reSess.Messages, reply)
-			}
+			sess.Messages = append(sess.Messages, reply)
 			return reply.Content, nil
 		}
 
 		harnessSession.NotifyAssistant(reply.Content)
-
-		// Append the tool request and all results as one block.
-		results := make([]string, len(reply.ToolCalls))
-
-		for i, toolCall := range reply.ToolCalls {
-			results[i] = runTool(ctx, reader, toolCall.Name, arguments[i])
-		}
-
-		block := make([]harnessSession.Message, 0, 1+len(reply.ToolCalls))
-		block = append(block, reply)
-
-		for i, toolCall := range reply.ToolCalls {
-			block = append(block, harnessSession.Message{
-				Role:       "tool",
-				ToolCallID: toolCall.ID,
-				Content:    results[i],
-			})
-		}
-
+		runToolBlock(ctx, reader, sess, reply)
 		turns = extendTurns(turns)
-		*history = append(*history, block...)
-		if sess.IsCompacted() {
-			reSess.Messages = append(reSess.Messages, block...)
-		}
 
 		// The run goes on with another request; compact first if the last
 		// one filled most of the context window.
-		reSess = midRunCompact(sess, reSess, compact, &triedCompact)
+		midRunCompact(sess, compact, &triedCompact)
 	}
 
 	return "", ErrMaxInferenceCalls
+}
+
+// runToolBlock runs every tool call of reply in order, then adds the reply
+// and all its results to the history as one block, so no exit path can leave
+// a call without its result.
+func runToolBlock(ctx context.Context, reader *bufio.Reader, sess *harnessSession.Session, reply harnessSession.Message) {
+	results := make([]string, len(reply.ToolCalls))
+	for i, call := range reply.ToolCalls {
+		results[i] = runTool(ctx, reader, call.Name, call.Arguments)
+	}
+
+	block := make([]harnessSession.Message, 0, 1+len(reply.ToolCalls))
+	block = append(block, reply)
+	for i, call := range reply.ToolCalls {
+		block = append(block, harnessSession.Message{Role: "tool", ToolCallID: call.ID, Content: results[i]})
+	}
+
+	sess.Messages = append(sess.Messages, block...)
 }
 
 // nativeTools is the single list of advertised tools.
@@ -400,7 +340,7 @@ func ollamaWireMessage(msg harnessSession.Message) *dataTypes.NativeTooltypeMess
 
 	return &dataTypes.NativeTooltypeMessage{
 		Role:       msg.Role,
-		Content:    msg.Content,
+		Content:    msg.Text(),
 		ToolCalls:  calls,
 		ToolCallID: msg.ToolCallID,
 	}
@@ -419,7 +359,7 @@ func produceOpenAIReqBody(messages []harnessSession.Message, modelName string, s
 	for _, msg := range messages {
 		wire := &dataTypes.OpenAIChatMessage{
 			Role:       msg.Role,
-			Content:    msg.Content,
+			Content:    msg.Text(),
 			ToolCallID: msg.ToolCallID,
 		}
 
@@ -493,17 +433,15 @@ func messageFromOllama(msg dataTypes.NativeTooltypeMessage) harnessSession.Messa
 	}
 }
 
-func messageFromOpenAI(msg dataTypes.OpenAIChatMessage) (harnessSession.Message, []map[string]any, error) {
+func messageFromOpenAI(msg dataTypes.OpenAIChatMessage) (harnessSession.Message, error) {
 	calls := make([]harnessSession.ToolCall, len(msg.ToolCalls))
-	arguments := make([]map[string]any, len(msg.ToolCalls))
 
 	for i, call := range msg.ToolCalls {
 		decoded, err := decodeOpenAIArguments(call.Function.Arguments)
 		if err != nil {
-			return harnessSession.Message{}, nil, fmt.Errorf("tool call %q: %w", call.Function.Name, err)
+			return harnessSession.Message{}, fmt.Errorf("tool call %q: %w", call.Function.Name, err)
 		}
 
-		arguments[i] = decoded
 		calls[i] = harnessSession.ToolCall{
 			ID:        call.ID,
 			Name:      call.Function.Name,
@@ -516,7 +454,7 @@ func messageFromOpenAI(msg dataTypes.OpenAIChatMessage) (harnessSession.Message,
 		Content:    msg.Content,
 		ToolCalls:  calls,
 		ToolCallID: msg.ToolCallID,
-	}, arguments, nil
+	}, nil
 }
 
 // postJSON posts payload as JSON and decodes the response into out.
@@ -612,26 +550,25 @@ func errorDetail(body []byte) string {
 }
 
 // midRunCompact compacts the session between two requests of one run when the
-// last request filled most of the context window, and returns the
-// reconstructed session to continue with.
+// last request filled most of the context window; the next request is then
+// cut from the compacted session.
 //
 // It is only called after a response that keeps the run going, so every
 // message gets at least one request however full the window is. It tries once
-// per run: the compaction cutoff depends on the number of user messages, which
-// a run does not change, so a second try could not compact anything more.
-func midRunCompact(sess, reSess *harnessSession.Session, compact CompactFunc, tried *bool) *harnessSession.Session {
+// per run: a run does not change the number of user messages, so a second try
+// could compact at most one more message, for another summary request.
+func midRunCompact(sess *harnessSession.Session, compact CompactFunc, tried *bool) {
 	if compact == nil || *tried {
-		return reSess
+		return
 	}
 
 	needed, err := isAutoCompactionNeededLooperOnly(sess)
 	if err != nil || !needed {
-		return reSess
+		return
 	}
 
 	*tried = true
-
-	return compact()
+	compact()
 }
 
 func isAutoCompactionNeededLooperOnly(sess *harnessSession.Session) (bool, error) {

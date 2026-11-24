@@ -13,50 +13,24 @@ const (
 	maxResumeBytes    = 1 << 20
 )
 
+// transcriptRoles maps saved transcript roles to display roles; entries with
+// any other role are not shown.
+var transcriptRoles = map[harnessSession.TranscriptRole]string{
+	harnessSession.TranscriptUser:       roleUser,
+	harnessSession.TranscriptAssistant:  roleAgent,
+	harnessSession.TranscriptToolCall:   roleToolCall,
+	harnessSession.TranscriptToolResult: roleToolResult,
+	harnessSession.TranscriptEvent:      roleEvent,
+}
+
 // TranscriptMessages converts a saved transcript into the messages shown after
 // a resume, mapping roles and applying the display caps.
 func TranscriptMessages(entries []harnessSession.TranscriptEntry) []Message {
 	messages := make([]Message, 0, len(entries))
-
 	for _, entry := range entries {
-		var msg Message
-
-		switch entry.Role {
-		case harnessSession.TranscriptUser:
-			msg = Message{
-				Role:    roleUser,
-				Content: entry.Content,
-			}
-
-		case harnessSession.TranscriptAssistant:
-			msg = Message{
-				Role:    roleAgent,
-				Content: entry.Content,
-			}
-
-		case harnessSession.TranscriptToolCall:
-			msg = Message{
-				Role:    roleToolCall,
-				Content: entry.Content,
-			}
-
-		case harnessSession.TranscriptToolResult:
-			msg = Message{
-				Role:    roleToolResult,
-				Content: entry.Content,
-			}
-
-		case harnessSession.TranscriptEvent:
-			msg = Message{
-				Role:    roleEvent,
-				Content: entry.Content,
-			}
-
-		default:
-			continue
+		if role, ok := transcriptRoles[entry.Role]; ok {
+			messages = append(messages, Message{Role: role, Content: entry.Content})
 		}
-
-		messages = append(messages, msg)
 	}
 
 	return tailMessages(messages)

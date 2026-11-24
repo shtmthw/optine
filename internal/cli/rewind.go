@@ -83,17 +83,15 @@ func droppedCompactions(sess *harnessSession.Session, number int) string {
 
 // applyRewind makes the pending rewind to message number pending real, just
 // before the next message runs, and saves the shortened history so the
-// session file matches the restored files even if that run fails early.
-// It returns the new reconstructed session (reSess) the model is sent from
-// now on, since the old one still holds the rewound messages: rebuilt from the
-// latest compaction left, or nil when no compaction is left.
-func applyRewind(sess *harnessSession.Session, configDir string, pending int) (*harnessSession.Session, error) {
+// session file matches the restored files even if that run fails early. The
+// model's messages are cut from that history, so they follow by themselves.
+func applyRewind(sess *harnessSession.Session, configDir string, pending int) error {
 	messagesToRewind := len(sess.UserTurns()) - pending + 1
 	dropped := droppedCompactions(sess, pending)
 
 	restored, err := rewindMessages(messagesToRewind, sess, sess.Directory, configDir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if err := harnessSession.Commit(sess); err != nil {
@@ -109,16 +107,7 @@ func applyRewind(sess *harnessSession.Session, configDir string, pending int) (*
 		log.Printf("Went back past %s.", dropped)
 	}
 
-	if !sess.IsCompacted() {
-		return nil, nil
-	}
-
-	reSess, err := harnessSession.ReconstructSession(sess)
-	if err != nil {
-		return nil, fmt.Errorf("rebuilding the reconstructed session: %w", err)
-	}
-
-	return reSess, nil
+	return nil
 }
 
 // rewindMessages removes the last messagesToRewind user messages, and

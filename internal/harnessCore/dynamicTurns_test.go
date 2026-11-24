@@ -83,7 +83,7 @@ func TestOllamaLoopGrowsPastBaseTurns(t *testing.T) {
 
 	reader := bufio.NewReader(strings.NewReader(""))
 
-	out, err := ollamaToolLoop(context.Background(), reader, "test-model", nil, testSession(t, harnessSession.OllamaNative), nil)
+	out, err := ollamaToolLoop(context.Background(), reader, "test-model", testSession(t, harnessSession.OllamaNative), nil)
 	if err != nil {
 		t.Fatalf("loop: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestVLLMLoopGrowsPastBaseTurns(t *testing.T) {
 
 	reader := bufio.NewReader(strings.NewReader(""))
 
-	out, err := openAiToolLoop(context.Background(), reader, "test-model", nil, testSession(t, harnessSession.OpenAICompatNative), vLLMChatURL, "", nil)
+	out, err := openAiToolLoop(context.Background(), reader, "test-model", testSession(t, harnessSession.OpenAICompatNative), vLLMChatURL, "", nil)
 	if err != nil {
 		t.Fatalf("loop: %v", err)
 	}
@@ -179,7 +179,7 @@ func TestOllamaLoopStopsAtMaxTurns(t *testing.T) {
 
 	reader := bufio.NewReader(strings.NewReader(""))
 
-	_, err := ollamaToolLoop(context.Background(), reader, "test-model", nil, testSession(t, harnessSession.OllamaNative), nil)
+	_, err := ollamaToolLoop(context.Background(), reader, "test-model", testSession(t, harnessSession.OllamaNative), nil)
 	if !errors.Is(err, ErrMaxInferenceCalls) {
 		t.Fatalf("want ErrMaxInferenceCalls, got: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestVLLMLoopStopsAtMaxTurns(t *testing.T) {
 
 	reader := bufio.NewReader(strings.NewReader(""))
 
-	_, err := openAiToolLoop(context.Background(), reader, "test-model", nil, testSession(t, harnessSession.OpenAICompatNative), vLLMChatURL, "", nil)
+	_, err := openAiToolLoop(context.Background(), reader, "test-model", testSession(t, harnessSession.OpenAICompatNative), vLLMChatURL, "", nil)
 	if !errors.Is(err, ErrMaxInferenceCalls) {
 		t.Fatalf("want ErrMaxInferenceCalls, got: %v", err)
 	}

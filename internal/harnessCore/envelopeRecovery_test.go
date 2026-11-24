@@ -86,7 +86,7 @@ func TestParseNonNativeResponseArguments(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			response, err := parseNonNativeResponse(tc.content)
+			response, err := harnessSession.ParseEnvelope(tc.content)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("want error, got nil")

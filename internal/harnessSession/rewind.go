@@ -1,7 +1,5 @@
 package harnessSession
 
-import "strings"
-
 // UserTurn is one message the user sent. Number counts the user's messages
 // from 1, the same count AppendUser keeps in TotalUserMessages, so it is also
 // the number in that run's snapshot IDs.
@@ -12,8 +10,8 @@ type UserTurn struct {
 }
 
 // UserTurns lists the messages the user sent, oldest first. Interrupt
-// markers, retry corrections and envelope tool results share the user role
-// but are loop plumbing, so they are skipped.
+// markers, retry corrections, harness notes and envelope tool results share
+// the user role but are loop plumbing, so they are skipped.
 func (s *Session) UserTurns() []UserTurn {
 	if s == nil {
 		return nil
@@ -32,16 +30,7 @@ func (s *Session) UserTurns() []UserTurn {
 }
 
 func isUserTurn(msg Message) bool {
-	if msg.Role != "user" {
-		return false
-	}
-	if strings.TrimSpace(msg.Content) == InterruptedNotice || isRetryNotice(msg.Content) {
-		return false
-	}
-
-	_, _, toolResult := envelopeToolResult(msg.Content)
-
-	return !toolResult
+	return msg.Role == "user" && msg.Kind == KindPlain
 }
 
 // RewindTo drops turn and everything after it from the history, so the next
@@ -53,6 +42,8 @@ func (s *Session) RewindTo(turn UserTurn) {
 		return
 	}
 
+	measuredTokens, measuredChars := s.LastPromptTokens, s.promptChars()
+
 	clear(s.Messages[turn.Index:]) // so the backing array doesn't pin discarded data
 	s.Messages = s.Messages[:turn.Index]
 	s.TotalUserMessages = turn.Number - 1
@@ -61,9 +52,11 @@ func (s *Session) RewindTo(turn UserTurn) {
 	clear(s.Compactions[kept:])
 	s.Compactions = s.Compactions[:kept]
 
-	// The last measured prompt was for the longer history; the next request
-	// measures the rewound one.
-	s.LastPromptTokens = 0
+	// The last measured prompt was for the longer history. Until the next
+	// request measures the rewound one, estimate it, so the check before that
+	// request can still compact a history that no longer fits: one restored
+	// by dropping compactions after a switch to a smaller model, say.
+	s.LastPromptTokens = estimatePromptTokens(s.promptChars(), measuredTokens, measuredChars)
 }
 
 // TranscriptBefore projects the history before index, which is what the

@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/mattthew/optine/internal/slashCommands"
 )
 
@@ -23,27 +22,6 @@ type commandPalette struct {
 const paletteMaxRows = 8
 
 const paletteHint = "↑/↓ select · tab complete · enter run · esc close"
-
-var (
-	paletteNameStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(lipgloss.Color("141"))
-
-	paletteDescStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("250"))
-
-	paletteSelectedStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(lipgloss.Color("231")).
-				Background(lipgloss.Color("99"))
-
-	hintStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("241"))
-
-	// The grey box for slash command output, the same grey as bash blocks.
-	commandTitleStyle = editTitleBase.Background(lipgloss.Color("237"))
-	commandBodyStyle  = editBodyBase.Background(lipgloss.Color("237"))
-)
 
 // matches returns the suggestions for input, or nil when the palette is
 // closed or nothing matches.
@@ -132,14 +110,12 @@ func (p commandPalette) render(input string, width, maxRows int) []string {
 		lines = append(lines, renderPaletteRow(matches[i], nameWidth, width, i == cursor))
 	}
 
-	hint := paletteHint
+	hint := "  " + paletteHint
 	if len(matches) > rows {
-		hint = strconv.Itoa(cursor+1) + "/" + strconv.Itoa(len(matches)) + " · " + hint
+		hint = "  " + strconv.Itoa(cursor+1) + "/" + strconv.Itoa(len(matches)) + " · " + paletteHint
 	}
 	if width > 0 {
-		hint = truncateRunes("  "+hint, width)
-	} else {
-		hint = "  " + hint
+		hint = truncateRunes(hint, width)
 	}
 	lines = append(lines, hintStyle.Render(hint))
 
@@ -151,13 +127,8 @@ func (p commandPalette) render(input string, width, maxRows int) []string {
 func renderPaletteRow(c slashCommands.Command, nameWidth, width int, selected bool) string {
 	name := c.Name + strings.Repeat(" ", max(0, nameWidth-runeLen(c.Name)))
 
-	desc := c.Description
-	if len(c.Aliases) > 0 {
-		desc += " (" + strings.Join(c.Aliases, ", ") + ")"
-	}
-
 	const lead, gap = "  ", "   "
-	plain := lead + name + gap + desc
+	plain := lead + name + gap + describe(c)
 
 	if width > 0 && runeLen(plain) > width {
 		plain = truncateRunes(plain, width)
@@ -178,17 +149,21 @@ func renderPaletteRow(c slashCommands.Command, nameWidth, width int, selected bo
 	return paletteNameStyle.Render(string(runes[:split])) + paletteDescStyle.Render(string(runes[split:]))
 }
 
+// describe is a command's description followed by its aliases.
+func describe(c slashCommands.Command) string {
+	if len(c.Aliases) == 0 {
+		return c.Description
+	}
+
+	return c.Description + " (" + strings.Join(c.Aliases, ", ") + ")"
+}
+
 // helpContent lists commands for the in-session /help message, one
 // "name<TAB>description" line each.
 func helpContent(commands []slashCommands.Command) string {
 	lines := make([]string, 0, len(commands))
-
 	for _, c := range commands {
-		desc := c.Description
-		if len(c.Aliases) > 0 {
-			desc += " (" + strings.Join(c.Aliases, ", ") + ")"
-		}
-		lines = append(lines, c.Name+"\t"+desc)
+		lines = append(lines, c.Name+"\t"+describe(c))
 	}
 
 	return strings.Join(lines, "\n")
@@ -218,8 +193,8 @@ func renderHelp(content string, width int) string {
 	return renderCommandBox("/help", lines, width)
 }
 
-// renderCommandBox draws a slash command's output as a grey box: the
-// command as its title row, then what it printed.
+// renderCommandBox draws a slash command's output as a grey box, the same
+// grey as bash blocks: the command as its title row, then what it printed.
 func renderCommandBox(command string, lines []string, width int) string {
-	return renderTitledPanel(command, lines, width, commandTitleStyle, commandBodyStyle)
+	return renderTitledPanel(command, lines, width, greyTitleStyle, greyBodyStyle)
 }

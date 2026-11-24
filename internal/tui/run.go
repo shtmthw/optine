@@ -186,6 +186,21 @@ func (l *lineSource) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// pick opens the picker in the active TUI and blocks until the user selects
+// a row or cancels. It returns "" when cancelled or when no TUI is running.
+func pick(msg pickerOpenMsg) string {
+	prog := activeProgram
+	if prog == nil {
+		return ""
+	}
+
+	result := make(chan string, 1)
+	msg.result = result
+	prog.Send(msg)
+
+	return <-result
+}
+
 // PickModel opens the interactive model picker in the active TUI and blocks
 // until the user selects a model or cancels. It returns the selected model ID
 // and whether that model supports tool calling. A cancelled, empty, or
@@ -194,21 +209,18 @@ func PickModel(models []string) (string, bool) {
 	if len(models) == 0 {
 		return "", false
 	}
-	prog := activeProgram
-	if prog == nil {
+
+	selected := pick(pickerOpenMsg{kind: pickerModel, choices: models})
+	if selected == "" {
 		return "", false
 	}
-	result := make(chan string, 1)
-	prog.Send(pickerOpenMsg{kind: pickerModel, choices: models, result: result})
-	selected, ok := <-result
-	if !ok || selected == "" {
-		return "", false
-	}
+
 	for _, model := range provider.AllOpenrouterModels {
 		if model.ID == selected {
 			return selected, slices.Contains(model.SupportedParameters, "tools")
 		}
 	}
+
 	return selected, false
 }
 
@@ -220,17 +232,10 @@ func PickSession(sessions []harnessSession.Meta) (string, bool) {
 	if len(sessions) == 0 {
 		return "", false
 	}
-	prog := activeProgram
-	if prog == nil {
-		return "", false
-	}
-	result := make(chan string, 1)
-	prog.Send(pickerOpenMsg{kind: pickerSession, metas: sessions, result: result})
-	selected, ok := <-result
-	if !ok || selected == "" {
-		return "", false
-	}
-	return selected, true
+
+	selected := pick(pickerOpenMsg{kind: pickerSession, metas: sessions})
+
+	return selected, selected != ""
 }
 
 // PickRewind opens the /rewind picker over the user's messages, listed in the
@@ -240,21 +245,15 @@ func PickRewind(turns []harnessSession.UserTurn) (harnessSession.UserTurn, bool)
 	if len(turns) == 0 {
 		return harnessSession.UserTurn{}, false
 	}
-	prog := activeProgram
-	if prog == nil {
-		return harnessSession.UserTurn{}, false
-	}
-	result := make(chan string, 1)
-	prog.Send(pickerOpenMsg{kind: pickerRewind, turns: turns, result: result})
-	selected, ok := <-result
-	if !ok || selected == "" {
-		return harnessSession.UserTurn{}, false
-	}
-	for _, turn := range turns {
-		if strconv.Itoa(turn.Number) == selected {
-			return turn, true
+
+	if selected := pick(pickerOpenMsg{kind: pickerRewind, turns: turns}); selected != "" {
+		for _, turn := range turns {
+			if strconv.Itoa(turn.Number) == selected {
+				return turn, true
+			}
 		}
 	}
+
 	return harnessSession.UserTurn{}, false
 }
 
@@ -273,10 +272,7 @@ func PickEffort(choices []EffortChoice) (string, bool) {
 	if len(choices) == 0 {
 		return "", false
 	}
-	prog := activeProgram
-	if prog == nil {
-		return "", false
-	}
+
 	levels := make([]string, len(choices))
 	labels := make([]string, len(choices))
 	current := ""
@@ -286,11 +282,8 @@ func PickEffort(choices []EffortChoice) (string, bool) {
 			current = c.Level
 		}
 	}
-	result := make(chan string, 1)
-	prog.Send(pickerOpenMsg{kind: pickerEffort, choices: levels, labels: labels, current: current, result: result})
-	selected, ok := <-result
-	if !ok || selected == "" {
-		return "", false
-	}
-	return selected, true
+
+	selected := pick(pickerOpenMsg{kind: pickerEffort, choices: levels, labels: labels, current: current})
+
+	return selected, selected != ""
 }

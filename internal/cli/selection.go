@@ -165,8 +165,6 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		NativeToolCalling: nativeToolCalling,
 	}
 
-	var reconstructedSession *harnessSession.Session
-
 	sess, err := sessionForRun(harnessSession.Config{
 		Provider:     providerName,
 		Model:        modelName,
@@ -189,15 +187,10 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		scope = slashCommands.LocalSession
 	}
 
-	// compacted session reconstruction here
-	if sess.IsCompacted() {
-		//reconstruct in-memory session
-		reSess, err := harnessSession.ReconstructSession(sess)
-		if err != nil {
-			return err
-		}
-		reconstructedSession = reSess
-
+	// A compaction that no longer matches the history would send the model
+	// half a conversation, so such a session is refused.
+	if err := sess.ValidateCompaction(); err != nil {
+		return err
 	}
 
 	var initialMessages []tui.Message
@@ -373,25 +366,18 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 				return tui.AgentResult{}, nil
 			}
 
-			// Rebuild before switching, so a failed rebuild leaves the current
-			// session fully in place.
-			var nextReSess *harnessSession.Session
-			if next.IsCompacted() {
-				reSess, err := harnessSession.ReconstructSession(next)
-				if err != nil {
-					log.Printf("cannot resume session %s: %v", next.UID, err)
-					// resumeSession already pointed the header at next; point it back.
-					if harnessSession.OnActiveSession != nil {
-						harnessSession.OnActiveSession(sess.UID)
-					}
-					notifyModelChanged(sess.Provider, sess.Model, sess.UID)
-					return tui.AgentResult{}, nil
+			// Check before switching, so a session that cannot be opened leaves the current one fully in place.
+			if err := next.ValidateCompaction(); err != nil {
+				log.Printf("cannot resume session %s: %v", next.UID, err)
+				// resumeSession already pointed the header at next; point it back.
+				if harnessSession.OnActiveSession != nil {
+					harnessSession.OnActiveSession(sess.UID)
 				}
-				nextReSess = reSess
+				notifyModelChanged(sess.Provider, sess.Model, sess.UID)
+				return tui.AgentResult{}, nil
 			}
 
 			sess = next
-			reconstructedSession = nextReSess
 			pendingRewind = 0
 			JustCompacted = false
 
@@ -438,9 +424,14 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 				return tui.AgentResult{}, nil
 
 			}
-			// step: 1 run session compaction
-			err := compactAndReconstructSession(&reconstructedSession, sess, agentConf.NativeToolCalling, agentConf.Provider, agentConf.Model, ctx, r, &JustCompacted)
-
+			// The history still holds the messages the pending rewind takes
+			// off screen, so a summary now could cover them; the rewind would
+			// then drop it on the next message.
+			if pendingRewind > 0 {
+				log.Println("Can not compact while a /rewind is waiting for your next message; send it first, then /compact.")
+				return tui.AgentResult{}, nil
+			}
+			err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted)
 			if err != nil {
 				return logErrResult(err)
 			}
@@ -455,13 +446,10 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		}
 
 		if pendingRewind > 0 {
-			reSess, err := applyRewind(sess, configDir, pendingRewind)
-			if err != nil {
+			if err := applyRewind(sess, configDir, pendingRewind); err != nil {
 				return tui.AgentResult{}, fmt.Errorf("rewind failed, so the message was not sent; send it again to retry, or /resume to drop the rewind: %w", err)
 			}
 			pendingRewind = 0
-			// The old reconstructed session still holds the rewound messages.
-			reconstructedSession = reSess
 			// What the rewind left has not just been compacted.
 			JustCompacted = false
 		}
@@ -471,31 +459,25 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 			return logErrResult(err)
 		}
 		if ans {
-			err := compactAndReconstructSession(&reconstructedSession, sess, agentConf.NativeToolCalling, agentConf.Provider, agentConf.Model, ctx, r, &JustCompacted)
-
-			if err != nil {
+			if err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted); err != nil {
 				log.Printf("could not auto compact session, proceeding with no compaction, err: %v", err)
 			}
 		}
 
 		// The loop calls this between two requests of the run when the context
-		// window is nearly full, then carries on with the session it returns.
+		// window is nearly full; its next request is cut from the compacted
+		// session.
 		midRunCompacted := false
-		compactMidRun := func() *harnessSession.Session {
-			err := compactAndReconstructSession(&reconstructedSession, sess, agentConf.NativeToolCalling, agentConf.Provider, agentConf.Model, ctx, r, &JustCompacted)
-
-			if err != nil {
+		compactMidRun := func() {
+			if err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted); err != nil {
 				log.Printf("could not auto compact session, proceeding with no compaction, err: %v", err)
-			} else {
-				log.Println("Session Compacted.")
-				midRunCompacted = true
+				return
 			}
-
-			// Always the current one: unchanged if nothing was compacted.
-			return reconstructedSession
+			log.Println("Session Compacted.")
+			midRunCompacted = true
 		}
 
-		answer, err := harnessCore.AgentLoop(ctx, reconstructedSession, sess, agentConf, msg, r, compactMidRun)
+		answer, err := harnessCore.AgentLoop(ctx, sess, agentConf, msg, r, compactMidRun)
 
 		JustCompacted = midRunCompacted
 		return tui.AgentResult{Response: answer}, err
@@ -581,31 +563,20 @@ func logErrResult(err error) (tui.AgentResult, error) {
 	return tui.AgentResult{}, nil
 }
 
-func compactAndReconstructSession(reconstructedSession **harnessSession.Session, sess *harnessSession.Session, toolCalling bool, provider, model string, ctx context.Context, r *bufio.Reader, JustCompacted *bool) error {
-	// Every compaction (/compact, auto, mid-run) goes through here.
+// compactSession runs one compaction and saves it. Every compaction
+// (/compact, auto, mid-run) goes through here.
+func compactSession(sess *harnessSession.Session, provider, model string, ctx context.Context, JustCompacted *bool) error {
 	tui.NotifyCompacting(true)
 	defer tui.NotifyCompacting(false)
 
-	err := CompactSession(*reconstructedSession, sess, toolCalling, provider, model, ctx, r)
-
-	if err != nil {
+	if err := CompactSession(sess, provider, model, ctx); err != nil {
 		return err
 	}
 
-	// step: 2 run Reconstruction
-	reSess, err := harnessSession.ReconstructSession(sess)
-
-	if err != nil {
-		return err
-	}
-	*reconstructedSession = reSess
 	*JustCompacted = true
 	sess.LastPromptTokens = 0
-	commitErr := harnessSession.Commit(sess)
-	if commitErr != nil {
-		return commitErr
-	}
-	return nil
+
+	return harnessSession.Commit(sess)
 }
 func IsAutoCompactionNeeded(sess *harnessSession.Session) (bool, error) {
 	ctxLimit := sess.ContextLimit

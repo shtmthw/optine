@@ -25,10 +25,18 @@ const (
 	pickerEffort
 )
 
+// pickerTexts are each kind's header and search placeholder.
+var pickerTexts = map[pickerKind][2]string{
+	pickerModel:   {"Select a model (↑/↓, Enter, Esc, click):", "search a model by typing on your keyboard"},
+	pickerSession: {"Select a session (↑/↓, Enter, Esc, click):", "search a session by typing on your keyboard"},
+	pickerRewind:  {"Select a message to rewind to (↑/↓, Enter, Esc, click):", "search a message by typing on your keyboard"},
+	pickerEffort:  {"Select an effort level (↑/↓, Enter, Esc, click):", "search a level by typing on your keyboard"},
+}
+
 // pickerOpenMsg opens the shared picker in the TUI.
 type pickerOpenMsg struct {
 	kind    pickerKind
-	choices []string                  // pickerModel: model IDs
+	choices []string                  // pickerModel: model IDs; pickerEffort: levels
 	metas   []harnessSession.Meta     // pickerSession: saved sessions
 	turns   []harnessSession.UserTurn // pickerRewind: the user's messages
 	labels  []string                  // pickerEffort: the row shown for each choice
@@ -36,159 +44,157 @@ type pickerOpenMsg struct {
 	result  chan string
 }
 
-// pickerState is the picker's whole state. all/allLower/allMetas/allTurns/
-// allLabels hold the unfiltered source; choices/metas/turns/labels are the
-// filtered rows on screen. allLower is the lowered text the search matches
-// against.
-type pickerState struct {
-	kind      pickerKind
-	all       []string
-	allLower  []string
-	allMetas  []harnessSession.Meta
-	allTurns  []harnessSession.UserTurn
-	allLabels []string
-	choices   []string
-	metas     []harnessSession.Meta
-	turns     []harnessSession.UserTurn
-	labels    []string
-	current   string
-	query     string
-	cursor    int
-	scroll    int
-	result    chan string
+// pickerRow is one picker entry.
+type pickerRow struct {
+	id     string // what selecting it sends back: model ID, session UID, message number or level
+	text   string // what the row shows, without the <current> marker
+	search string // lowered text the query is matched against
+	meta   harnessSession.Meta
+	turn   harnessSession.UserTurn
+	label  string
 }
 
-// rewindPreviewMax caps a /rewind row's message preview, in runes, so a long
-// message cannot widen the box past the screen.
-const rewindPreviewMax = 60
+// pickerState is the picker's whole state: every row, the rows matching the
+// query, and where the list is.
+type pickerState struct {
+	kind    pickerKind
+	all     []pickerRow
+	rows    []pickerRow
+	current string
+	query   string
+	cursor  int
+	scroll  int
+	// width is the box's inner width. It depends only on all the rows, so
+	// it is worked out once when the picker opens.
+	width  int
+	result chan string
+}
+
+const (
+	// rewindPreviewMax caps a /rewind row's message preview, in runes, so a
+	// long message cannot widen the box past the screen.
+	rewindPreviewMax = 60
+
+	// pickerMaxRows is how many rows the box shows at most.
+	pickerMaxRows = 10
+
+	// pickerCurrentMark follows the row of the current /effort level.
+	pickerCurrentMark = " <current>"
+)
 
 func (p pickerState) active() bool { return p.kind != pickerNone }
 
-var (
-	pickerSelectedStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(lipgloss.Color("231")).
-				Background(lipgloss.Color("99")).
-				Padding(0, 1)
-
-	pickerRowStyle = lipgloss.NewStyle().
-			Padding(0, 1)
-
-	// pickerCurrentStyle colors the <current> marker on rows that are not
-	// selected; on the selected row it takes the row's white text.
-	pickerCurrentStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("99"))
-)
-
-// pickerCurrentMark follows the row of the current /effort level.
-const pickerCurrentMark = " <current>"
-
-// isCurrent reports whether choice is the row marked <current>.
-func (p pickerState) isCurrent(choice string) bool {
-	return p.kind == pickerEffort && p.current != "" && choice == p.current
+// isCurrent reports whether row is the one marked <current>.
+func (p pickerState) isCurrent(row pickerRow) bool {
+	return p.kind == pickerEffort && p.current != "" && row.id == p.current
 }
 
-// openPicker resets the shared picker from an open message. Model IDs and
-// effort levels become the rows directly; sessions contribute their UIDs and
-// messages their numbers as rows, with the meta, message or effort label kept
-// in a parallel slice for rendering. Message and effort rows are searched by
-// their text, the others by their ID.
+// openPicker resets the shared picker from an open message. Sessions are
+// searched by their UID and models by their ID; messages and effort levels by
+// the text their row shows.
 func (m *Model) openPicker(msg pickerOpenMsg) {
-	p := &m.picker
-
-	p.kind = msg.kind
-	p.allMetas, p.allTurns, p.allLabels = nil, nil, nil
+	var all []pickerRow
 	switch msg.kind {
 	case pickerSession:
-		p.allMetas = append([]harnessSession.Meta(nil), msg.metas...)
-		p.all = make([]string, len(msg.metas))
-		for i, s := range msg.metas {
-			p.all[i] = s.UID
+		for _, s := range msg.metas {
+			text := fmt.Sprintf("%s  %s  %d messages  saved %s", s.UID, s.Model, s.TotalUserMessages, s.UpdatedAt.Format("2006-01-02 15:04"))
+			all = append(all, pickerRow{id: s.UID, text: text, search: strings.ToLower(s.UID), meta: s})
 		}
 
 	case pickerRewind:
-		p.allTurns = append([]harnessSession.UserTurn(nil), msg.turns...)
-		p.all = make([]string, len(msg.turns))
-		for i, t := range msg.turns {
-			p.all[i] = strconv.Itoa(t.Number)
+		for _, t := range msg.turns {
+			text := rewindRowText(t)
+			all = append(all, pickerRow{id: strconv.Itoa(t.Number), text: text, search: strings.ToLower(text), turn: t})
 		}
 
 	case pickerEffort:
-		p.all = append([]string(nil), msg.choices...)
-		p.allLabels = append([]string(nil), msg.labels...)
+		for i, level := range msg.choices {
+			label := rowAt(msg.labels, i)
+			text := level
+			if label != "" {
+				text = label
+			}
+			search := text
+			if level == msg.current {
+				search += pickerCurrentMark
+			}
+			all = append(all, pickerRow{id: level, text: text, search: strings.ToLower(search), label: label})
+		}
 
 	default:
-		p.all = append([]string(nil), msg.choices...)
-	}
-
-	p.allLower = make([]string, len(p.all))
-	for i, choice := range p.all {
-		switch p.kind {
-		case pickerRewind:
-			choice = rewindRowText(p.allTurns[i])
-		case pickerEffort:
-			choice = pickerRowText(p.kind, choice, harnessSession.Meta{}, harnessSession.UserTurn{}, rowAt(p.allLabels, i))
-			if p.all[i] == msg.current {
-				choice += pickerCurrentMark
-			}
+		for _, id := range msg.choices {
+			all = append(all, pickerRow{id: id, text: id, search: strings.ToLower(id)})
 		}
-		p.allLower[i] = strings.ToLower(choice)
 	}
 
-	p.choices = append([]string(nil), p.all...)
-	p.metas = append([]harnessSession.Meta(nil), p.allMetas...)
-	p.turns = append([]harnessSession.UserTurn(nil), p.allTurns...)
-	p.labels = append([]string(nil), p.allLabels...)
-	p.current = msg.current
-	p.query = ""
-	p.cursor = 0
-	p.scroll = 0
-	p.result = msg.result
+	m.picker = pickerState{kind: msg.kind, all: all, rows: all, current: msg.current, result: msg.result}
+	m.picker.width = m.picker.boxWidth()
 	activePickerResult = msg.result
 
-	m.input = ""
-	m.cursor = 0
+	m.input, m.cursor = "", 0
 
 	if m.clicks != nil {
 		m.clicks.pickerVisible = false
-		m.clicks.pickerCount = 0
-		m.clicks.pickerOffset = 0
-		m.clicks.pickerTotal = 0
-		m.clicks.pickerBoxLeft = 0
-		m.clicks.pickerBoxWidth = 0
+		m.clicks.pickerCount, m.clicks.pickerOffset, m.clicks.pickerTotal = 0, 0, 0
+		m.clicks.pickerBoxLeft, m.clicks.pickerBoxWidth = 0, 0
 	}
 
 	m.cache.invalidate()
 }
 
+// boxWidth is the inner width the box needs for its header, its widest row
+// and the search box. The search box has a fixed width: it reserves room for
+// the placeholder and the worst-case "n/n" counter so the pinned row never
+// wraps.
+func (p pickerState) boxWidth() int {
+	header, placeholder := pickerHeader(p.kind)
+
+	width := lipgloss.Width(header)
+	for _, row := range p.all {
+		text := row.text
+		if p.isCurrent(row) {
+			text += pickerCurrentMark
+		}
+		width = max(width, lipgloss.Width(pickerRowStyle.Render("  "+text)))
+	}
+
+	minContent := placeholder + "   " + fmt.Sprintf("%d/%d", len(p.all), len(p.all))
+
+	return max(width, lipgloss.Width(minContent)+4)
+}
+
+// pickerHeader returns the header and search placeholder for kind; anything
+// unknown reads as the model picker.
+func pickerHeader(kind pickerKind) (header, placeholder string) {
+	texts, ok := pickerTexts[kind]
+	if !ok {
+		texts = pickerTexts[pickerModel]
+	}
+
+	return texts[0], texts[1]
+}
+
 // updatePickerKey handles every key while the picker is open.
 func (m Model) updatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	p := &m.picker
+	last := len(p.rows) - 1
 
 	switch msg.String() {
 	case "up", "k":
-		if p.cursor > 0 {
-			p.cursor--
-		}
-		m.ensurePickerCursorVisible()
+		p.cursor = max(p.cursor-1, 0)
 
 	case "down", "j":
-		if p.cursor < len(p.choices)-1 {
+		if p.cursor < last {
 			p.cursor++
 		}
-		m.ensurePickerCursorVisible()
 
-	case "pgup":
+	case "pgup", "pgdown":
 		page := m.pageSize()
-		p.cursor = clampInt(p.cursor-page, 0, len(p.choices)-1)
-		p.scroll = clampInt(p.scroll-page, 0, m.pickerMaxScroll())
-		m.ensurePickerCursorVisible()
-
-	case "pgdown":
-		page := m.pageSize()
-		p.cursor = clampInt(p.cursor+page, 0, len(p.choices)-1)
+		if msg.String() == "pgup" {
+			page = -page
+		}
+		p.cursor = clampInt(p.cursor+page, 0, last)
 		p.scroll = clampInt(p.scroll+page, 0, m.pickerMaxScroll())
-		m.ensurePickerCursorVisible()
 
 	case "enter":
 		return m.submit()
@@ -196,40 +202,25 @@ func (m Model) updatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		if p.query != "" {
 			m.setPickerQuery("")
-			return m, nil
+		} else {
+			m = m.cancelPicker()
 		}
-		m = m.cancelPicker()
 		return m, nil
 
-	case "backspace", "ctrl+h":
-		if m.cursor > 0 {
-			runes := []rune(m.input)
-			m.input = string(runes[:m.cursor-1]) + string(runes[m.cursor:])
-			m.cursor--
-		}
+	case "backspace", "ctrl+h", "ctrl+u", "ctrl+w":
+		m.input, m.cursor = editLine(m.input, m.cursor, msg)
 		m.setPickerQuery(m.input)
-
-	case "ctrl+u":
-		m.input = ""
-		m.cursor = 0
-		m.setPickerQuery("")
-
-	case "ctrl+w":
-		runes := []rune(m.input)
-		before := deleteLastWord(string(runes[:m.cursor]))
-		m.input = before + string(runes[m.cursor:])
-		m.cursor = len([]rune(before))
-		m.setPickerQuery(m.input)
+		return m, nil
 
 	default:
 		if len(msg.Runes) > 0 && !msg.Alt {
-			runes := []rune(m.input)
-			typed := promptSafe(msg.Runes)
-			m.input = string(runes[:m.cursor]) + string(typed) + string(runes[m.cursor:])
-			m.cursor += len(typed)
+			m.input, m.cursor = insertText(m.input, m.cursor, msg.Runes)
 			m.setPickerQuery(m.input)
 		}
+		return m, nil
 	}
+
+	m.ensurePickerCursorVisible()
 
 	return m, nil
 }
@@ -248,8 +239,7 @@ func (m Model) updatePickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.picker.cursor = idx
 		}
 
-	case msg.Action == tea.MouseActionPress &&
-		msg.Button == tea.MouseButtonLeft:
+	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
 		if idx := pickerIndexAt(m.clicks, msg.X, msg.Y); idx >= 0 {
 			m.picker.cursor = idx
 			m = m.selectPicker(idx)
@@ -262,85 +252,44 @@ func (m Model) updatePickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 // setPickerQuery updates the search text, re-filters the rows and resets the
-// list cursor and scroll, exactly like the old per-picker apply functions.
+// list cursor and scroll.
 func (m *Model) setPickerQuery(q string) {
 	m.picker.query = q
 	m.input = q
-	m.cursor = len([]rune(q))
+	m.cursor = runeLen(q)
 
-	keep := filterPicker(m.picker.allLower, q)
-	m.picker.choices = pickRows(m.picker.all, keep)
-	m.picker.metas = pickRows(m.picker.allMetas, keep)
-	m.picker.turns = pickRows(m.picker.allTurns, keep)
-	m.picker.labels = pickRows(m.picker.allLabels, keep)
+	lower := strings.ToLower(q)
+	m.picker.rows = make([]pickerRow, 0, len(m.picker.all))
+	for _, row := range m.picker.all {
+		if strings.Contains(row.search, lower) {
+			m.picker.rows = append(m.picker.rows, row)
+		}
+	}
 
 	m.picker.cursor = 0
 	m.picker.scroll = 0
 	m.ensurePickerCursorVisible()
 }
 
-// filterPicker returns the indexes of the rows whose lowered search text
-// contains the lowered query.
-func filterPicker(lowers []string, query string) []int {
-	q := strings.ToLower(query)
-	keep := make([]int, 0, len(lowers))
-
-	for i, lower := range lowers {
-		if q == "" || strings.Contains(lower, q) {
-			keep = append(keep, i)
-		}
-	}
-
-	return keep
-}
-
-// pickRows returns rows[i] for each kept index, so the parallel row slices
-// stay aligned; indexes past the end of rows (no metas for models) are skipped.
-func pickRows[T any](rows []T, keep []int) []T {
-	out := make([]T, 0, len(keep))
-	for _, i := range keep {
-		if i < len(rows) {
-			out = append(out, rows[i])
-		}
-	}
-
-	return out
-}
-
 // pickerMaxScroll returns the largest valid picker scroll for the current rows.
 func (m Model) pickerMaxScroll() int {
-	count := m.pickerVisibleCount()
-	max := len(m.picker.choices) - count
-	if max < 0 {
-		max = 0
-	}
-	return max
+	return max(len(m.picker.rows)-m.pickerVisibleCount(), 0)
 }
 
-// pickerVisibleCount returns how many picker rows fit on screen.
+// pickerVisibleCount returns how many picker rows fit on screen: up to
+// pickerMaxRows, fewer on a short screen, at least one.
 func (m Model) pickerVisibleCount() int {
-	n := 10
-	if len(m.picker.choices) < n {
-		n = len(m.picker.choices)
+	n := max(min(pickerMaxRows, len(m.picker.rows)), 1)
+	if room := m.height - 6; room > 0 {
+		n = min(n, room)
 	}
-	if n < 1 {
-		n = 1
-	}
-	if max := m.height - 6; max > 0 && n > max {
-		n = max
-	}
-	if n < 1 {
-		n = 1
-	}
+
 	return n
 }
 
 // ensurePickerCursorVisible keeps the cursor inside the scrolled window.
 func (m *Model) ensurePickerCursorVisible() {
 	count := m.pickerVisibleCount()
-	if count < 1 {
-		count = 1
-	}
 	if m.picker.cursor < m.picker.scroll {
 		m.picker.scroll = m.picker.cursor
 	}
@@ -354,8 +303,8 @@ func (m *Model) ensurePickerCursorVisible() {
 // selected model is also reflected in the status line immediately.
 func (m *Model) selectPicker(index int) Model {
 	selected := ""
-	if index >= 0 && index < len(m.picker.choices) {
-		selected = m.picker.choices[index]
+	if index >= 0 && index < len(m.picker.rows) {
+		selected = m.picker.rows[index].id
 	}
 	if m.picker.kind == pickerModel && selected != "" {
 		m.modelName = selected
@@ -379,12 +328,10 @@ func (m *Model) closePicker(selected string) {
 		case m.picker.result <- selected:
 		default:
 		}
-		m.picker.result = nil
 	}
 
 	m.picker = pickerState{}
-	m.input = ""
-	m.cursor = 0
+	m.input, m.cursor = "", 0
 	activePickerResult = nil
 }
 
@@ -400,36 +347,11 @@ func pickerIndexAt(c *clickTargets, x, y int) int {
 		return -1
 	}
 
-	idx := c.pickerOffset + (y - c.pickerFirstRow)
-	if idx < c.pickerOffset || idx >= c.pickerOffset+c.pickerCount {
-		return -1
-	}
-	if idx >= c.pickerTotal {
-		return -1
+	if idx := c.pickerOffset + (y - c.pickerFirstRow); idx < c.pickerTotal {
+		return idx
 	}
 
-	return idx
-}
-
-// pickerRowText formats one row for the active picker kind.
-func pickerRowText(kind pickerKind, choice string, meta harnessSession.Meta, turn harnessSession.UserTurn, label string) string {
-	switch kind {
-	case pickerSession:
-		return fmt.Sprintf(
-			"%s  %s  %d messages  saved %s",
-			choice, meta.Model, meta.TotalUserMessages, meta.UpdatedAt.Format("2006-01-02 15:04"),
-		)
-
-	case pickerRewind:
-		return rewindRowText(turn)
-
-	case pickerEffort:
-		if label != "" {
-			return label
-		}
-	}
-
-	return choice
+	return -1
 }
 
 // rewindRowText is a /rewind row: the message number, then the message on
@@ -455,28 +377,15 @@ func rowAt[T any](rows []T, i int) T {
 
 // pickerCounter renders the position text shown at the right edge of the
 // search box. An empty list shows 0/0 rather than a phantom selection.
-func pickerCounter(p pickerState) string {
-	total := len(p.choices)
-	current := p.cursor + 1
-	if total == 0 || current < 1 {
-		current = 0
-	}
-	if current > total {
-		current = total
-	}
-
-	return fmt.Sprintf("%d/%d", current, total)
+func pickerCounter(cursor, total int) string {
+	return fmt.Sprintf("%d/%d", clampInt(cursor+1, 0, total), total)
 }
 
 // pinPickerCounter pins the counter to the right edge of the search box's
 // text area by padding the query. When the query leaves no room for a gap the
 // old concatenation is kept, so input is never truncated.
 func pinPickerCounter(content, counter string, width int) string {
-	if width < 1 {
-		width = 1
-	}
-
-	gap := width - lipgloss.Width(content) - lipgloss.Width(counter)
+	gap := max(width, 1) - lipgloss.Width(content) - lipgloss.Width(counter)
 	if gap >= 1 {
 		return content + strings.Repeat(" ", gap) + counter
 	}
@@ -484,7 +393,7 @@ func pinPickerCounter(content, counter string, width int) string {
 	return content + "   " + counter
 }
 
-// pickerView renders the shared model/session picker.
+// pickerView renders the shared picker as a box centered on the screen.
 func (m Model) pickerView() string {
 	c := m.clicks
 	if c == nil {
@@ -493,131 +402,58 @@ func (m Model) pickerView() string {
 	}
 
 	p := m.picker
-	choices := p.choices
+	header, placeholder := pickerHeader(p.kind)
 	visibleCount := m.pickerVisibleCount()
-	maxScroll := len(choices) - visibleCount
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	scroll := clampInt(p.scroll, 0, maxScroll)
+	scroll := clampInt(p.scroll, 0, max(len(p.rows)-visibleCount, 0))
 
-	header := "Select a model (↑/↓, Enter, Esc, click):"
-	placeholder := "search a model by typing on your keyboard"
-	switch p.kind {
-	case pickerSession:
-		header = "Select a session (↑/↓, Enter, Esc, click):"
-		placeholder = "search a session by typing on your keyboard"
-
-	case pickerRewind:
-		header = "Select a message to rewind to (↑/↓, Enter, Esc, click):"
-		placeholder = "search a message by typing on your keyboard"
-
-	case pickerEffort:
-		header = "Select an effort level (↑/↓, Enter, Esc, click):"
-		placeholder = "search a level by typing on your keyboard"
-	}
-
-	start := scroll
-	end := scroll + visibleCount
-	if end > len(choices) {
-		end = len(choices)
-	}
-	var rows []string
-	for i := start; i < end; i++ {
-		line := pickerRowText(p.kind, choices[i], rowAt(p.metas, i), rowAt(p.turns, i), rowAt(p.labels, i))
-		current := p.isCurrent(choices[i])
+	inner := []string{header}
+	for i := scroll; i < min(scroll+visibleCount, len(p.rows)); i++ {
+		row := p.rows[i]
+		current := p.isCurrent(row)
 		switch {
 		case i == p.cursor && current:
-			line = pickerSelectedStyle.Render("> " + line + pickerCurrentMark)
+			inner = append(inner, selectedStyle.Render("> "+row.text+pickerCurrentMark))
 		case i == p.cursor:
-			line = pickerSelectedStyle.Render("> " + line)
+			inner = append(inner, selectedStyle.Render("> "+row.text))
 		case current:
-			line = pickerRowStyle.Render("  " + line + pickerCurrentStyle.Render(pickerCurrentMark))
+			inner = append(inner, pickerRowStyle.Render("  "+row.text+accentStyle.Render(pickerCurrentMark)))
 		default:
-			line = pickerRowStyle.Render("  " + line)
+			inner = append(inner, pickerRowStyle.Render("  "+row.text))
 		}
-		rows = append(rows, line)
 	}
-	for len(rows) < 10 {
-		rows = append(rows, "")
+	for len(inner) < 1+pickerMaxRows {
+		inner = append(inner, "")
 	}
 
-	innerWidth := lipgloss.Width(header)
-	source := p.all
-	if len(source) == 0 {
-		source = p.choices
+	innerWidth := p.width
+	if innerWidth == 0 {
+		innerWidth = p.boxWidth()
 	}
-	for i, choice := range source {
-		text := pickerRowText(p.kind, choice, rowAt(p.allMetas, i), rowAt(p.allTurns, i), rowAt(p.allLabels, i))
-		if p.isCurrent(choice) {
-			text += pickerCurrentMark
-		}
-		line := pickerRowStyle.Render("  " + text)
-		if w := lipgloss.Width(line); w > innerWidth {
-			innerWidth = w
-		}
-	}
-	// The search box has a fixed width: reserve room for the placeholder and
-	// the worst-case "n/n" counter so the pinned row never wraps.
-	minContent := placeholder + "   " + fmt.Sprintf("%d/%d", len(source), len(source))
-	if required := lipgloss.Width(minContent) + 4; required > innerWidth {
-		innerWidth = required
-	}
-	searchWidth := innerWidth - 4
-	if searchWidth < 1 {
-		searchWidth = 1
-	}
+	searchWidth := max(innerWidth-4, 1)
 
 	content := p.query
 	if content == "" {
 		content = placeholder
 	}
-	content = pinPickerCounter(content, pickerCounter(p), searchWidth-2)
+	content = pinPickerCounter(content, pickerCounter(p.cursor, len(p.rows)), searchWidth-2)
+	inner = append(inner, strings.Split(pickerSearchStyle.Width(searchWidth).Render(content), "\n")...)
 
-	searchBox := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("255")).
-		Padding(0, 1).
-		Width(searchWidth).
-		Render(content)
-
-	var inner []string
-	inner = append(inner, header)
-	inner = append(inner, rows...)
-	for _, line := range strings.Split(searchBox, "\n") {
-		inner = append(inner, line)
-	}
-
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("99")).
-		Padding(1, 2, 0, 2).
-		Render(strings.Join(inner, "\n"))
-
-	boxHeight := len(strings.Split(box, "\n"))
-	top := (m.height - boxHeight) / 2
-	if top < 0 {
-		top = 0
-	}
-	left := (m.width - lipgloss.Width(box)) / 2
-	if left < 0 {
-		left = 0
-	}
+	rendered := pickerBoxStyle.Render(strings.Join(inner, "\n"))
+	box := strings.Split(rendered, "\n")
+	boxWidth := lipgloss.Width(rendered)
+	top := max((m.height-len(box))/2, 0)
+	left := max((m.width-boxWidth)/2, 0)
 
 	c.pickerVisible = true
 	c.pickerFirstRow = top + 3
 	c.pickerCount = visibleCount
 	c.pickerOffset = scroll
-	c.pickerTotal = len(choices)
+	c.pickerTotal = len(p.rows)
 	c.pickerBoxLeft = left
-	c.pickerBoxWidth = lipgloss.Width(box)
+	c.pickerBoxWidth = boxWidth
 
-	lines := strings.Split(box, "\n")
-	var out []string
-	for i := 0; i < top; i++ {
-		out = append(out, "")
-	}
-	for _, line := range lines {
+	out := make([]string, top, max(m.height, top+len(box)))
+	for _, line := range box {
 		out = append(out, strings.Repeat(" ", left)+line)
 	}
 	for len(out) < m.height {

@@ -19,7 +19,9 @@ envelope protocol, so small local models get the same harness. Inside the
 interface, /model switches the model and rewrites the session's system prompt
 for the new tool mode. Every conversation is a session: history, the system
 prompt and file snapshots are saved as you go, /resume brings one back after a
-restart, and /revert restores the files from the latest run.
+restart, /revert restores the files from the latest run, /rewind takes the
+conversation and its files back to before one of your messages, and /compact
+summarizes older messages when the context window fills up.
 
 ## Features
 
@@ -27,13 +29,15 @@ restart, and /revert restores the files from the latest run.
 2. Five tools: web_search, read_file, bash, edit_file, write_file
 3. A bash classifier that parses every command into the paths it touches and the effects it has, and denies anything it cannot analyze
 4. Shared directory approvals for the file tools, plus session scoped grants per exact command and directory for bash
-5. A JSONL audit log recorded before any action executes
+5. A JSONL audit log: every bash decision is recorded before the command runs, and edit_file and write_file record each denial and each change they make
 6. Long term casual memory the model keeps in a plain file you can watch
 7. In-session /model switching: optine re-probes the chosen model's tool support and context window and rewrites the session's system prompt for the matching protocol
-8. A terminal interface with a / command palette (filtered as you type, arrow keys, tab to complete, clickable) that offers only the commands of the current session, local or remote, plus clickable approval prompts, interactive model and session pickers, markdown output, copy shortcuts and cached conversation rendering
+8. A terminal interface with a / command palette (filtered as you type, arrow keys, tab to complete, clickable) that offers only the commands of the current session, local or remote, plus clickable approval prompts, interactive model, session, rewind and effort pickers, markdown output with tables and code blocks, side-by-side edit diffs and copy shortcuts. The conversation is rendered once and cached, so spinner ticks, typing and picker keys only redraw the rows that change, however long the session
 9. Sessional memory: conversation history, the tool-call mode and the composed system prompt are saved under your user config directory and reloaded with /resume, including the snapshot backend chosen when the session started, and replayed in the TUI
 10. Before/after file snapshots for every run and /revert to restore changed or deleted files from the latest run and remove files it created
 11. /effort to set how hard the model reasons, on Ollama, vLLM and OpenRouter models that support it, saved with the session
+12. /rewind to take the conversation and the files back to before any of your messages and edit it before sending again
+13. Compaction: /compact, or automatically once a request fills three quarters of the context window, summarizes the older messages so the session can keep going
 
 ## The Planned Implementation Diagram.
 
@@ -63,8 +67,8 @@ inside a session lists the commands available there. Inside the interface,
 /model switches models, /new starts an empty session, /resume reopens a saved
 session, /revert restores files from the latest run, /redo puts that run's
 changes back after a /revert, /rewind takes the conversation and files back
-to before one of your messages, /effort sets how hard the model reasons, and
-/quit exits optine;
+to before one of your messages, /compact summarizes the older messages,
+/effort sets how hard the model reasons, and /quit exits optine;
 ctrl+c leaves the session and returns to the launcher. /help lists every
 command. Without a terminal (piped input), the launcher falls back to plain
 lines and numbered lists.
@@ -74,11 +78,9 @@ lines and numbered lists.
 Each conversation is a session with its own UID. The full history, in a
 provider-neutral format, is saved after every run under your user config
 directory, for example ~/.config/optine/sessions/ on Linux, along with the
-provider, model, directory and prompt token count. A compacted session also
-stores each of its compactions, numbered from 1 with the oldest first, as a
-summary and the last user turn it covers; the model is sent the latest one.
-Sessions are written atomically, so quitting early cannot leave half a file
-behind.
+provider, model, directory and prompt token count, and the session's
+compactions (see Compaction). Sessions are written atomically, so quitting
+early cannot leave half a file behind.
 
 Run /resume before the terminal interface starts to load the newest saved
 session for the current working directory. Inside the interface, /resume opens
@@ -135,6 +137,26 @@ removes, so it is dropped along with any later ones. The model then continues
 from the newest compaction left, or from the full earlier messages if none is
 left, and the /rewind notice says which.
 
+## Compaction
+
+A long session eventually fills the model's context window. Compaction
+summarizes the oldest 80% of your messages, and the model is then sent that
+summary instead of them. It runs when you type /compact, before a message
+whose last request filled three quarters of the window, and once in the middle
+of a run when a request comes back that full. The yellow "compacting..."
+spinner shows while it works.
+
+The summary is written by a separate request that offers the model no tools,
+so compacting can never run one. The model is sent the latest summary at the
+end of its system prompt, followed by every message after the ones it covers;
+the conversation on screen and the saved history keep everything. A second
+compaction summarizes the first one's summary together with the newer
+messages, and always covers at least one message more than the one before it,
+but never your newest message. Each compaction is saved in the session, numbered from 1 with the
+oldest first, so a /rewind past the newest one can fall back to an older one.
+/compact is refused right after a compaction and while a /rewind is waiting for
+your next message.
+
 ## Effort
 
 /effort opens a picker of the reasoning levels the current model accepts, with
@@ -175,9 +197,11 @@ safe reads and writes are also allowed in directories you approve with a file
 tool. Anything outside stays behind a prompt; delete, network and exec actions
 always ask because their effects cannot be fully known. File writes are create
 only, and any symlink in the parent chain is rejected, so the model cannot
-write through a link you never checked. Every decision is recorded before the
-action runs, and if the record cannot be written, the action does not run. Bash
-grants are exact and session scoped; directory approvals from file tools are
+write through a link you never checked. Every bash decision is recorded
+before the command runs, and if the record cannot be written, the command does
+not run; its exit code is recorded once it finishes. edit_file and write_file
+record each denial and, after the change, each edit or new file; read_file and
+web_search are not recorded. Bash grants are exact and session scoped; directory approvals from file tools are
 shared with the other file tools and safe bash reads and writes for the rest of
 the process.
 
@@ -204,14 +228,14 @@ casualMemory.md, sessions/ and the snapshot stores on Linux.
 
 ## Status
 
-Early alpha, built solo by Matthew Baroi. optine is past the skeleton stage and
-runs end to end on Ollama, vLLM and OpenRouter, with five tools, approvals and
-an audit log, before/after snapshots with /revert, persisted sessions that
-survive restarts and reopen through an interactive /resume picker, in-session
-/model switching that rewrites the saved system prompt, and a cached terminal
-interface. Planned next: transcript undo, transcript compaction, a bash
-sandbox, and hosted OpenAI and Anthropic providers (their /connect keys are
-stored today, but those loops are still under development).
+Alpha, built solo by Matthew Baroi. optine runs end to end on Ollama, vLLM and
+OpenRouter, with five tools, approvals and an audit log, before/after
+snapshots with /revert and /redo, /rewind for the conversation and its files,
+compaction for long sessions, persisted sessions that survive restarts and
+reopen through an interactive /resume picker, in-session /model and /effort
+switching, and a cached terminal interface. Compaction is still being tested.
+Planned next: a bash sandbox, and hosted OpenAI and Anthropic providers (their
+/connect keys are stored today, but those loops are still under development).
 
 ## License
 

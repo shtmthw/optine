@@ -34,7 +34,6 @@ func TestAgentLoopKeepsGitBackendWhenGitIsUnavailable(t *testing.T) {
 
 	_, err := AgentLoop(
 		context.Background(),
-		nil,
 		sess,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: true},
 		"hello",

@@ -1,6 +1,7 @@
 package harnessSession
 
 import (
+	"encoding/json"
 	"fmt"
 )
 
@@ -16,7 +17,7 @@ func (s *Session) IsCompacted() bool {
 	return s != nil && len(s.Compactions) > 0
 }
 
-// LatestCompaction is the compaction the reconstructed session is built from.
+// LatestCompaction is the compaction the model's messages start after.
 func (s *Session) LatestCompaction() (Compaction, bool) {
 	if !s.IsCompacted() {
 		return Compaction{}, false
@@ -48,72 +49,118 @@ func (s *Session) CompactionsKept(number int) int {
 	return len(s.Compactions)
 }
 
-// ReconstructSession builds the reconstructed session (reSess) the model is
-// sent for a compacted session: the latest compaction's summary followed by
-// every message after the turns it covers.
-func ReconstructSession(sess *Session) (*Session, error) {
-	if sess == nil {
-		return nil, fmt.Errorf("cannot reconstruct nil session")
-	}
+// summaryHeading introduces the latest compaction's summary at the end of the
+// system prompt.
+const summaryHeading = "# Earlier conversation\n\nThe start of this conversation was compacted into the summary below. The messages after this system prompt continue from where it ends.\n\n"
 
-	latest, ok := sess.LatestCompaction()
+// ModelSystemPrompt is the system prompt the model is sent: SystemPrompt,
+// followed by the latest compaction's summary when the session is compacted.
+// The summary goes here rather than into the messages so the conversation
+// still opens with a user message, which some chat templates require.
+func (s *Session) ModelSystemPrompt() string {
+	latest, ok := s.LatestCompaction()
 	if !ok {
-		return nil, fmt.Errorf("this session has not been compacted before")
+		return s.SystemPrompt
 	}
 
-	if latest.Summary == "" {
-		return nil, fmt.Errorf("invalid compaction #%d: it has no summary", latest.Number)
+	if s.SystemPrompt == "" {
+		return summaryHeading + latest.Summary
 	}
 
-	throughTurn := latest.ThroughTurn
+	return s.SystemPrompt + "\n\n" + summaryHeading + latest.Summary
+}
 
-	if throughTurn <= 0 {
-		return nil, fmt.Errorf("invalid compaction #%d: throughTurn must be greater than zero", latest.Number)
-	}
-
-	// Find the first user message AFTER the compacted turns.
-	userTurns := 0
-	start := len(sess.Messages)
-
-	for i, msg := range sess.Messages {
+// turnStart returns the index in Messages of user turn number, or
+// len(Messages) when there is no such turn, and how many user turns come
+// before that index.
+func (s *Session) turnStart(number int) (int, int) {
+	turns := 0
+	for i, msg := range s.Messages {
 		if !isUserTurn(msg) {
 			continue
 		}
 
-		userTurns++
-
-		if userTurns == throughTurn+1 {
-			start = i
-			break
+		turns++
+		if turns == number {
+			return i, turns - 1
 		}
 	}
 
-	if userTurns < throughTurn {
-		return nil, fmt.Errorf(
+	return len(s.Messages), turns
+}
+
+// ModelMessages is the part of the history the model is sent: every message
+// after the turns the latest compaction covers (its summary goes in
+// ModelSystemPrompt), or the whole history when nothing is compacted. It is
+// cut from Messages on every call, so there is no second copy to keep in
+// step; callers only read it.
+func (s *Session) ModelMessages() []Message {
+	latest, ok := s.LatestCompaction()
+	if !ok {
+		return s.Messages
+	}
+
+	start, _ := s.turnStart(latest.ThroughTurn + 1)
+
+	return s.Messages[start:]
+}
+
+// ValidateCompaction reports whether the latest compaction fits the history:
+// it has a summary, and the history still holds every turn it covers. A
+// session that fails it is refused rather than sent half a conversation.
+func (s *Session) ValidateCompaction() error {
+	latest, ok := s.LatestCompaction()
+	if !ok {
+		return nil
+	}
+
+	if latest.Summary == "" {
+		return fmt.Errorf("invalid compaction #%d: it has no summary", latest.Number)
+	}
+	if latest.ThroughTurn <= 0 {
+		return fmt.Errorf("invalid compaction #%d: throughTurn must be greater than zero", latest.Number)
+	}
+	if _, userTurns := s.turnStart(latest.ThroughTurn + 1); userTurns < latest.ThroughTurn {
+		return fmt.Errorf(
 			"compaction #%d covers turn %d, but session only contains %d user turns",
 			latest.Number,
-			throughTurn,
+			latest.ThroughTurn,
 			userTurns,
 		)
 	}
 
-	// Create a separate session for inference.
-	// The original session remains untouched.
-	reconstructed := *sess
+	return nil
+}
 
-	reconstructed.Messages = make([]Message, 0, len(sess.Messages)-start+1)
+// charsPerToken is the rough estimate used when no prompt was measured.
+const charsPerToken = 4
 
-	// Insert the synthetic summary.
-	reconstructed.Messages = append(reconstructed.Messages, Message{
-		Role:    "assistant",
-		Content: latest.Summary,
-	})
+// promptChars is the size, in characters, of what the model is sent for this
+// session: the system prompt with any summary, and the messages after the
+// latest compaction.
+func (s *Session) promptChars() int {
+	n := len(s.ModelSystemPrompt())
+	for _, msg := range s.ModelMessages() {
+		n += len(msg.Text())
+		for _, call := range msg.ToolCalls {
+			n += len(call.Name)
+			if arguments, err := json.Marshal(call.Arguments); err == nil {
+				n += len(arguments)
+			}
+		}
+	}
 
-	// Preserve all messages belonging to the remaining turns.
-	reconstructed.Messages = append(
-		reconstructed.Messages,
-		sess.Messages[start:]...,
-	)
+	return n
+}
 
-	return &reconstructed, nil
+// estimatePromptTokens estimates a prompt of chars characters at the tokens
+// per character of the last measured prompt (measuredTokens for measuredChars
+// characters), so it matches the model's tokenizer and the kind of text in the
+// session. With nothing measured it falls back to charsPerToken.
+func estimatePromptTokens(chars, measuredTokens, measuredChars int) int {
+	if measuredTokens > 0 && measuredChars > 0 {
+		return int(int64(chars) * int64(measuredTokens) / int64(measuredChars))
+	}
+
+	return chars / charsPerToken
 }

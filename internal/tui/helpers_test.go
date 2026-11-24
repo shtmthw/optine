@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/muesli/termenv"
 )
 
@@ -78,4 +79,38 @@ func approvalButtonRow(screen string) int {
 		}
 	}
 	return -1
+}
+
+// The picker keeps one slice of rows; these read the matching rows the way
+// tests compare them.
+func (p pickerState) choices() []string {
+	out := make([]string, len(p.rows))
+	for i, row := range p.rows {
+		out[i] = row.id
+	}
+	return out
+}
+
+func (p pickerState) metas() []harnessSession.Meta {
+	out := make([]harnessSession.Meta, len(p.rows))
+	for i, row := range p.rows {
+		out[i] = row.meta
+	}
+	return out
+}
+
+func (p pickerState) turns() []harnessSession.UserTurn {
+	out := make([]harnessSession.UserTurn, len(p.rows))
+	for i, row := range p.rows {
+		out[i] = row.turn
+	}
+	return out
+}
+
+func (p pickerState) labels() []string {
+	out := make([]string, len(p.rows))
+	for i, row := range p.rows {
+		out[i] = row.label
+	}
+	return out
 }

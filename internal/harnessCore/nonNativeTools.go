@@ -3,7 +3,6 @@ package harnessCore
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -20,7 +19,7 @@ func nonNativeWireMessage(msg harnessSession.Message) *dataTypes.NonNativeMessag
 		role = "user"
 	}
 
-	return &dataTypes.NonNativeMessage{Role: role, Content: msg.Content}
+	return &dataTypes.NonNativeMessage{Role: role, Content: msg.Text()}
 }
 
 func produceNonNativeReqBody(messages []harnessSession.Message, modelName string, systemPrompt string, effort effortWire) dataTypes.NonNativeChatRequest {
@@ -101,78 +100,6 @@ func openAiNonNativeChat(ctx context.Context, messages []harnessSession.Message,
 	return &result.Choices[0].Message, result.Usage.PromptTokens, nil
 }
 
-// parseNonNativeResponse pulls the JSON envelope out of a reply.
-func parseNonNativeResponse(content string) (*dataTypes.NonNativeLLMResponse, error) {
-	content = strings.TrimSpace(content)
-
-	content = strings.TrimPrefix(content, "```json")
-	content = strings.TrimPrefix(content, "```")
-	content = strings.TrimSuffix(content, "```")
-	content = strings.TrimSpace(content)
-
-	var raw struct {
-		Type      string          `json:"type"`
-		Tool      string          `json:"tool"`
-		Arguments json.RawMessage `json:"arguments"`
-		Content   string          `json:"content"`
-	}
-
-	if err := json.Unmarshal([]byte(content), &raw); err != nil {
-		return nil, err
-	}
-
-	arguments, err := decodeNonNativeArguments(raw.Arguments)
-	if err != nil {
-		return nil, err
-	}
-
-	response := dataTypes.NonNativeLLMResponse{
-		Type:      raw.Type,
-		Tool:      raw.Tool,
-		Arguments: arguments,
-		Content:   raw.Content,
-	}
-
-	switch response.Type {
-	case "final_answer":
-		if strings.TrimSpace(response.Content) == "" {
-			return nil, errors.New("final_answer is missing content")
-		}
-
-	case "tool_call":
-		if strings.TrimSpace(response.Tool) == "" {
-			return nil, errors.New("tool_call is missing tool")
-		}
-
-	default:
-		return nil, fmt.Errorf(
-			"unsupported response type %q",
-			response.Type,
-		)
-	}
-
-	return &response, nil
-}
-
-// decodeNonNativeArguments accepts an object or an OpenAI-style JSON string.
-func decodeNonNativeArguments(raw json.RawMessage) (map[string]any, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-
-	var arguments map[string]any
-	if err := json.Unmarshal(raw, &arguments); err == nil {
-		return arguments, nil
-	}
-
-	var encoded string
-	if err := json.Unmarshal(raw, &encoded); err != nil {
-		return nil, fmt.Errorf("decoding arguments %s: %w", raw, err)
-	}
-
-	return decodeOpenAIArguments(encoded)
-}
-
 // maxEnvelopeExcerpt caps the raw reply quoted in a correction.
 const maxEnvelopeExcerpt = 500
 
@@ -189,16 +116,15 @@ func correctionForBadEnvelope(raw string) string {
 
 type nonNativeChat func(ctx context.Context, messages []harnessSession.Message, modelName, systemPrompt, chatURL, apiKey string, effort effortWire) (*dataTypes.NonNativeMessage, int, error)
 
-// NonNativeAgentCall runs the envelope loop on sess's own history, for callers
-// that have no reconstructed session (compaction's one-off summary run).
+// NonNativeAgentCall runs the envelope loop without mid-run compaction.
 func NonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reader *bufio.Reader, provider string, modelName string) (string, error) {
-	return nonNativeAgentCall(ctx, nil, sess, reader, provider, modelName, nil)
+	return nonNativeAgentCall(ctx, sess, reader, provider, modelName, nil)
 }
 
-// nonNativeAgentCall is the envelope loop. Once sess is compacted, the model is
-// sent reSess's history (summary + recent turns) and every message added to
-// sess is added to reSess too, the same way the native loops do it.
-func nonNativeAgentCall(ctx context.Context, reSess, sess *harnessSession.Session, reader *bufio.Reader, provider string, modelName string, compact CompactFunc) (string, error) {
+// nonNativeAgentCall is the envelope loop. Each request is cut from the
+// session's one history, so a compaction in the middle of the run applies to
+// the next request by itself.
+func nonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reader *bufio.Reader, provider string, modelName string, compact CompactFunc) (string, error) {
 
 	var chat nonNativeChat
 	var chatURL, apiKey string
@@ -222,29 +148,13 @@ func nonNativeAgentCall(ctx context.Context, reSess, sess *harnessSession.Sessio
 		return "", fmt.Errorf("unsupported provider %q", provider)
 	}
 
-	history := &sess.Messages
 	effort := wireEffort(provider, sess.EffortSupport, sess.Effort)
-
-	// A compacted session without its reconstructed view falls back to the
-	// full history instead of dereferencing nil.
-	compacted := sess.IsCompacted() && reSess != nil
-
-	// mirror copies the last n messages just added to history into reSess.
-	mirror := func(n int) {
-		if compacted {
-			reSess.Messages = append(reSess.Messages, (*history)[len(*history)-n:]...)
-		}
-	}
 
 	turns := baseTurns
 	badBodies := 0
 	triedCompact := false
 	for turn := 0; turn < turns; turn++ {
-		messages := *history
-		if compacted {
-			messages = reSess.Messages
-		}
-		reply, promptTokens, err := chat(ctx, messages, modelName, sess.SystemPrompt, chatURL, apiKey, effort)
+		reply, promptTokens, err := chat(ctx, sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), chatURL, apiKey, effort)
 		if err != nil {
 			if errors.Is(err, ErrMalformedJSON) {
 				correction, abort := handleMalformedBody(&badBodies, fmt.Errorf("malformed HTTP body from %s: %w", provider, err))
@@ -253,18 +163,14 @@ func nonNativeAgentCall(ctx context.Context, reSess, sess *harnessSession.Sessio
 				}
 				turns = extendTurns(turns)
 				log.Printf("non-native turn %d: malformed body (%d/%d), asking model to re-issue", turn+1, badBodies, maxBadBodies)
-				*history = append(*history, harnessSession.Message{
-					Role:    "user",
-					Content: correction,
-				})
-				mirror(1)
+				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
 			}
 			return "", err
 		}
 		sess.RecordPromptTokens(promptTokens)
 
-		aiResponse, err := parseNonNativeResponse(reply.Content)
+		envelope, err := harnessSession.ParseEnvelope(reply.Content)
 		if err != nil {
 			_, abort := handleMalformedBody(&badBodies, fmt.Errorf("invalid JSON response from %s: %w", provider, err))
 			if abort != nil {
@@ -272,58 +178,38 @@ func nonNativeAgentCall(ctx context.Context, reSess, sess *harnessSession.Sessio
 			}
 			turns = extendTurns(turns)
 			log.Printf("non-native turn %d: malformed envelope (%d/%d), asking model to re-issue", turn, badBodies, maxBadBodies)
-			*history = append(*history, harnessSession.Message{
-				Role:    "user",
-				Content: correctionForBadEnvelope(reply.Content),
-			})
-			mirror(1)
+			sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correctionForBadEnvelope(reply.Content)))
 			continue
 		}
 		badBodies = 0
 
-		switch aiResponse.Type {
+		switch envelope.Type {
 		case "final_answer":
 			// Keep the assistant envelope in the transcript.
-			*history = append(*history, harnessSession.Message{Role: reply.Role, Content: reply.Content})
-			mirror(1)
+			sess.Messages = append(sess.Messages, harnessSession.EnvelopeReply(reply.Content))
 
-			return aiResponse.Content, nil
+			return envelope.Content, nil
 
 		case "tool_call":
-			result := runTool(ctx, reader, aiResponse.Tool, aiResponse.Arguments)
+			result := runTool(ctx, reader, envelope.Tool, envelope.Arguments)
 
 			// Keep the request and result together. The envelope protocol has
-			// no tool role, so the result stays a user turn.
-			*history = append(*history,
-				harnessSession.Message{Role: reply.Role, Content: reply.Content},
-				harnessSession.Message{
-					Role: "user",
-					Content: fmt.Sprintf(
-						"TOOL_RESULT\n"+
-							"tool: %s\n\n"+
-							"result:\n%s\n\n"+
-							"Use this result to continue solving the user's request. "+
-							"If you have enough information, return a final_answer JSON object. "+
-							"If you need to run a tool, return another tool_call JSON object.",
-						aiResponse.Tool,
-						result,
-					),
-				},
+			// no tool role, so the result goes back as a user message.
+			sess.Messages = append(sess.Messages,
+				harnessSession.EnvelopeReply(reply.Content),
+				harnessSession.EnvelopeToolResult(envelope.Tool, result),
 			)
-			mirror(2)
 
 			turns = extendTurns(turns)
 
 			// The run goes on with another request; compact first if the
-			// last one filled most of the context window. A first compaction
-			// turns the reconstructed view on from here.
-			reSess = midRunCompact(sess, reSess, compact, &triedCompact)
-			compacted = sess.IsCompacted() && reSess != nil
+			// last one filled most of the context window.
+			midRunCompact(sess, compact, &triedCompact)
 
 		default:
 			return "", fmt.Errorf(
 				"unknown response type %q",
-				aiResponse.Type,
+				envelope.Type,
 			)
 		}
 	}

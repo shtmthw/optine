@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/mattthew/optine/internal/slashCommands"
 )
 
@@ -19,14 +18,6 @@ import (
 // cannot run them; callers fall back to plain line input.
 var ErrNotInteractive = errors.New("terminal is not interactive")
 
-var (
-	launcherPromptStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("99"))
-	launcherDoneStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-	launcherTitleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("231"))
-	launcherNoticeStyle = lipgloss.NewStyle().Italic(true).Foreground(lipgloss.Color("11"))
-	launcherCheckStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42"))
-)
-
 // Banner renders the startup screen: the logo, the tagline and the commands
 // available before a session starts. width <= 0 means unknown.
 func Banner(width int, commands []slashCommands.Command) string {
@@ -38,7 +29,7 @@ func Banner(width int, commands []slashCommands.Command) string {
 	}
 	b.WriteString("  " + taglineStyle.Render(tagline) + "\n\n")
 
-	b.WriteString("  " + launcherTitleStyle.Render("Get started") + "\n")
+	b.WriteString("  " + userStyle.Render("Get started") + "\n")
 
 	nameWidth := 0
 	for _, c := range commands {
@@ -51,6 +42,29 @@ func Banner(width int, commands []slashCommands.Command) string {
 	b.WriteString("\n  " + hintStyle.Render("Type / to pick a command, or type it and press enter.") + "\n")
 
 	return b.String()
+}
+
+// runInline runs one launcher widget to completion and returns its final
+// state.
+func runInline[T tea.Model](model T) (T, error) {
+	final, err := tea.NewProgram(model).Run()
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	m, _ := final.(T)
+	return m, nil
+}
+
+// cancelledRecord is the line a cancelled launcher question leaves behind.
+func cancelledRecord(label string) string {
+	return launcherDoneStyle.Render("✗ "+label+" (cancelled)") + "\n"
+}
+
+// answeredRecord is the line an answered launcher question leaves behind.
+func answeredRecord(label, answer string) string {
+	return launcherCheckStyle.Render("✓ ") + userStyle.Render(label) + " " + launcherDoneStyle.Render(answer) + "\n"
 }
 
 // ---------------------------------------------------------------------------
@@ -77,7 +91,6 @@ func (m commandPromptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		return m, nil
 
 	case tea.KeyMsg:
 		return m.updateKey(msg)
@@ -96,17 +109,14 @@ func (m commandPromptModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "up", "ctrl+p":
 		m.palette.move(-1, len(matches))
-		return m, nil
 
 	case "down", "ctrl+n":
 		m.palette.move(1, len(matches))
-		return m, nil
 
 	case "tab":
 		if c, ok := m.palette.highlighted(m.input); ok {
 			m.setInput(c.Name)
 		}
-		return m, nil
 
 	case "esc":
 		switch {
@@ -115,17 +125,23 @@ func (m commandPromptModel) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case m.input != "":
 			m.setInput("")
 		}
-		return m, nil
 
 	case "enter":
 		return m.submit()
-	}
 
-	before := m.input
-	editInput(&m.input, &m.cursor, msg)
-	if m.input != before {
-		m.palette.reset()
-		m.notice = ""
+	case "home", "ctrl+a":
+		m.cursor = 0
+
+	case "end", "ctrl+e":
+		m.cursor = runeLen(m.input)
+
+	default:
+		before := m.input
+		m.input, m.cursor = editLine(m.input, m.cursor, msg)
+		if m.input != before {
+			m.palette.reset()
+			m.notice = ""
+		}
 	}
 
 	return m, nil
@@ -172,7 +188,7 @@ func (m commandPromptModel) View() string {
 	b.WriteString(launcherPromptStyle.Render("❯ ") + inputWithCursor(m.input, m.cursor, m.width-2))
 
 	if m.notice != "" {
-		b.WriteString("\n" + launcherNoticeStyle.Render(truncateRunes("  "+m.notice, max(m.width, 1))))
+		b.WriteString("\n" + noticeStyle.Render(truncateRunes("  "+m.notice, max(m.width, 1))))
 	}
 
 	maxRows := paletteMaxRows
@@ -199,14 +215,9 @@ func (m commandPromptModel) View() string {
 // PromptCommand shows the launcher prompt and returns the submitted command.
 // ok is false when the user pressed ctrl+c or ctrl+d to leave.
 func PromptCommand(commands []slashCommands.Command) (line string, ok bool, err error) {
-	final, err := tea.NewProgram(commandPromptModel{palette: commandPalette{commands: commands}}).Run()
-	if err != nil {
+	m, err := runInline(commandPromptModel{palette: commandPalette{commands: commands}})
+	if err != nil || m.quit || !m.done {
 		return "", false, err
-	}
-
-	m, _ := final.(commandPromptModel)
-	if m.quit || !m.done {
-		return "", false, nil
 	}
 
 	return m.input, true, nil
@@ -249,22 +260,23 @@ func (m selectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.keepCursorVisible()
-		return m, nil
 
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "ctrl+c", "esc":
-			if msg.String() == "esc" && m.query != "" {
+		case "esc":
+			if m.query != "" {
 				m.setQuery("")
 				return m, nil
 			}
 			m.canceled = true
 			return m, tea.Quit
 
+		case "ctrl+c":
+			m.canceled = true
+			return m, tea.Quit
+
 		case "up", "ctrl+p":
-			if m.cursor > 0 {
-				m.cursor--
-			}
+			m.cursor = max(m.cursor-1, 0)
 			m.keepCursorVisible()
 
 		case "down", "ctrl+n":
@@ -302,11 +314,13 @@ func (m selectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *selectModel) setQuery(q string) {
 	m.query = q
 
-	lowers := make([]string, len(m.all))
-	for i, choice := range m.all {
-		lowers[i] = strings.ToLower(choice)
+	lower := strings.ToLower(q)
+	m.choices = make([]string, 0, len(m.all))
+	for _, choice := range m.all {
+		if strings.Contains(strings.ToLower(choice), lower) {
+			m.choices = append(m.choices, choice)
+		}
 	}
-	m.choices = pickRows(m.all, filterPicker(lowers, q))
 	m.cursor = 0
 	m.scroll = 0
 }
@@ -336,27 +350,25 @@ func (m selectModel) View() string {
 		// Labels may carry a description after a column gap; the record
 		// keeps only the choice itself.
 		chosen, _, _ := strings.Cut(m.selected, "  ")
-		return launcherCheckStyle.Render("✓ ") + launcherTitleStyle.Render(m.title) + " " + launcherDoneStyle.Render(strings.TrimSpace(chosen)) + "\n"
+		return answeredRecord(m.title, strings.TrimSpace(chosen))
 	}
 	if m.canceled {
-		return launcherDoneStyle.Render("✗ "+m.title+" (cancelled)") + "\n"
+		return cancelledRecord(m.title)
 	}
 
 	var b strings.Builder
 
-	header := launcherPromptStyle.Render("? ") + launcherTitleStyle.Render(m.title)
+	b.WriteString(launcherPromptStyle.Render("? ") + userStyle.Render(m.title))
 	if m.query != "" {
-		header += "  " + launcherDoneStyle.Render("filter: "+m.query)
+		b.WriteString("  " + launcherDoneStyle.Render("filter: "+m.query))
 	}
-	b.WriteString(header)
 
 	if len(m.choices) == 0 {
 		b.WriteString("\n" + hintStyle.Render("  no match for "+m.query))
 	}
 
 	rows := m.visibleRows()
-	end := min(len(m.choices), m.scroll+rows)
-	for i := m.scroll; i < end; i++ {
+	for i := m.scroll; i < min(len(m.choices), m.scroll+rows); i++ {
 		line := "  " + m.choices[i]
 		if m.width > 0 {
 			line = truncateRunes(line, m.width)
@@ -373,7 +385,7 @@ func (m selectModel) View() string {
 
 	hint := "↑/↓ move · enter select · type to filter · esc cancel"
 	if len(m.choices) > rows {
-		hint = strings.Join([]string{pickerCounter(pickerState{choices: m.choices, cursor: m.cursor}), hint}, " · ")
+		hint = pickerCounter(m.cursor, len(m.choices)) + " · " + hint
 	}
 	b.WriteString("\n" + hintStyle.Render(truncateRunes("  "+hint, max(m.width, len(hint)+2))))
 
@@ -387,14 +399,9 @@ func Select(title string, options []string) (choice string, ok bool, err error) 
 		return "", false, errors.New("nothing to choose from")
 	}
 
-	final, err := tea.NewProgram(newSelectModel(title, options)).Run()
-	if err != nil {
+	m, err := runInline(newSelectModel(title, options))
+	if err != nil || !m.done {
 		return "", false, err
-	}
-
-	m, _ := final.(selectModel)
-	if !m.done {
-		return "", false, nil
 	}
 
 	return m.selected, true, nil
@@ -452,12 +459,12 @@ func (m secretModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m secretModel) View() string {
 	switch {
 	case m.done:
-		return launcherCheckStyle.Render("✓ ") + launcherTitleStyle.Render(m.label) + " " + launcherDoneStyle.Render(strings.Repeat("•", min(len(m.value), 24))) + "\n"
+		return answeredRecord(m.label, strings.Repeat("•", min(len(m.value), 24)))
 	case m.canceled:
-		return launcherDoneStyle.Render("✗ "+m.label+" (cancelled)") + "\n"
+		return cancelledRecord(m.label)
 	}
 
-	return launcherPromptStyle.Render("? ") + launcherTitleStyle.Render(m.label) + " " +
+	return launcherPromptStyle.Render("? ") + userStyle.Render(m.label) + " " +
 		strings.Repeat("•", len(m.value)) + cursorGlyph + "\n" +
 		hintStyle.Render("  input is hidden · paste with your terminal's paste shortcut · enter save · esc cancel")
 }
@@ -465,93 +472,10 @@ func (m secretModel) View() string {
 // PromptSecret reads a line without echoing it, for API keys. ok is false
 // when the user cancelled.
 func PromptSecret(label string) (value string, ok bool, err error) {
-	final, err := tea.NewProgram(secretModel{label: label}).Run()
-	if err != nil {
+	m, err := runInline(secretModel{label: label})
+	if err != nil || !m.done {
 		return "", false, err
 	}
 
-	m, _ := final.(secretModel)
-	if !m.done {
-		return "", false, nil
-	}
-
 	return strings.TrimSpace(string(m.value)), true, nil
-}
-
-// ---------------------------------------------------------------------------
-// Shared input helpers
-// ---------------------------------------------------------------------------
-
-// editInput applies one editing key to a single-line input.
-func editInput(input *string, cursor *int, msg tea.KeyMsg) {
-	runes := []rune(*input)
-	pos := clampInt(*cursor, 0, len(runes))
-
-	switch msg.String() {
-	case "left":
-		if pos > 0 {
-			pos--
-		}
-
-	case "right":
-		if pos < len(runes) {
-			pos++
-		}
-
-	case "home", "ctrl+a":
-		pos = 0
-
-	case "end", "ctrl+e":
-		pos = len(runes)
-
-	case "backspace", "ctrl+h":
-		if pos > 0 {
-			runes = append(runes[:pos-1:pos-1], runes[pos:]...)
-			pos--
-		}
-
-	case "delete":
-		if pos < len(runes) {
-			runes = append(runes[:pos:pos], runes[pos+1:]...)
-		}
-
-	case "ctrl+w":
-		before := deleteLastWord(string(runes[:pos]))
-		rest := runes[pos:]
-		runes = append([]rune(before), rest...)
-		pos = runeLen(before)
-
-	case "ctrl+u":
-		runes, pos = nil, 0
-
-	default:
-		if len(msg.Runes) > 0 && !msg.Alt {
-			typed := promptSafe(msg.Runes)
-			next := make([]rune, 0, len(runes)+len(typed))
-			next = append(next, runes[:pos]...)
-			next = append(next, typed...)
-			next = append(next, runes[pos:]...)
-			runes = next
-			pos += len(typed)
-		}
-	}
-
-	*input = string(runes)
-	*cursor = pos
-}
-
-// inputWithCursor draws input with a block cursor, windowed to width cells
-// around the cursor so long input never wraps. width <= 0 means no limit.
-func inputWithCursor(input string, cursor, width int) string {
-	runes := []rune(input)
-	cursor = clampInt(cursor, 0, len(runes))
-	body := []rune(string(runes[:cursor]) + cursorGlyph + string(runes[cursor:]))
-
-	if width > 0 && len(body) > width {
-		start := max(0, cursor+1-width)
-		end := min(len(body), start+width)
-		body = body[start:end]
-	}
-
-	return string(body)
 }

@@ -40,7 +40,7 @@ func interruptEnv(t *testing.T) *harnessSession.Session {
 }
 
 func runAgentLoop(ctx context.Context, sess *harnessSession.Session, msg string) (string, error) {
-	return AgentLoop(ctx, nil, sess,
+	return AgentLoop(ctx, sess,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: true},
 		msg, bufio.NewReader(strings.NewReader("")), nil)
 }
@@ -250,7 +250,7 @@ func TestEnvelopeLoopInterruptDuringToolCommitsHistory(t *testing.T) {
 	})
 	t.Cleanup(func() { harnessSession.SetDisplayEventListener(nil) })
 
-	_, err := AgentLoop(ctx, nil, sess,
+	_, err := AgentLoop(ctx, sess,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: false},
 		"run a command", bufio.NewReader(strings.NewReader("")), nil)
 	if !errors.Is(err, ErrInterrupted) {
@@ -271,8 +271,10 @@ func TestEnvelopeLoopInterruptDuringToolCommitsHistory(t *testing.T) {
 	if !strings.Contains(loaded.Messages[1].Content, `"tool_call"`) {
 		t.Fatalf("tool_call envelope lost: %+v", loaded.Messages[1])
 	}
-	if res := loaded.Messages[2].Content; !strings.HasPrefix(res, "TOOL_RESULT") || !strings.Contains(res, interruptedToolResult) {
-		t.Fatalf("TOOL_RESULT turn = %q, want the interrupted result", res)
+	// The result is stored bare, with its kind and tool; the model reads it
+	// wrapped as a TOOL_RESULT turn.
+	if res := loaded.Messages[2]; res.Kind != harnessSession.KindToolResult || res.Tool != "bash" || res.Content != interruptedToolResult || !strings.HasPrefix(res.Text(), "TOOL_RESULT\ntool: bash\n") {
+		t.Fatalf("tool result turn = %+v, want the interrupted bash result", res)
 	}
 	if loaded.Messages[3].Content != harnessSession.InterruptedNotice {
 		t.Fatalf("interrupt marker missing: %+v", loaded.Messages[3])
@@ -288,7 +290,7 @@ func TestEnvelopeLoopInterruptDuringToolCommitsHistory(t *testing.T) {
 
 	// The next message continues the envelope history after the marker.
 	fakeChatServer(t, `{"message":{"role":"assistant","content":"{\"type\":\"final_answer\",\"content\":\"resumed\"}"}}`)
-	answer, err := AgentLoop(context.Background(), nil, loaded,
+	answer, err := AgentLoop(context.Background(), loaded,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: false},
 		"carry on", bufio.NewReader(strings.NewReader("")), nil)
 	if err != nil || answer != "resumed" {
@@ -317,7 +319,7 @@ func TestEnvelopeLoopInterruptDuringInferenceCommitsHistory(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := AgentLoop(ctx, nil, sess,
+		_, err := AgentLoop(ctx, sess,
 			dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: false},
 			"long task", bufio.NewReader(strings.NewReader("")), nil)
 		done <- err

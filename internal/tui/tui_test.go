@@ -562,11 +562,11 @@ func TestPickerOpenSessionPopulatesState(t *testing.T) {
 	if !m.picker.active() || m.picker.kind != pickerSession {
 		t.Fatalf("picker kind = %v, want session", m.picker.kind)
 	}
-	if len(m.picker.choices) != 2 || m.picker.choices[0] != "sess-a" || m.picker.choices[1] != "sess-b" {
-		t.Fatalf("session choices = %v", m.picker.choices)
+	if len(m.picker.choices()) != 2 || m.picker.choices()[0] != "sess-a" || m.picker.choices()[1] != "sess-b" {
+		t.Fatalf("session choices = %v", m.picker.choices())
 	}
-	if len(m.picker.metas) != 2 || m.picker.metas[0].UID != "sess-a" {
-		t.Fatalf("session meta = %+v", m.picker.metas)
+	if len(m.picker.metas()) != 2 || m.picker.metas()[0].UID != "sess-a" {
+		t.Fatalf("session meta = %+v", m.picker.metas())
 	}
 	if m.picker.result != result {
 		t.Fatal("result channel not stored")
@@ -629,11 +629,11 @@ func TestSessionPickerSearchFiltersChoices(t *testing.T) {
 	})
 	m = typeKey(m, "alpha")
 
-	if len(m.picker.choices) != 1 || m.picker.choices[0] != "sess-alpha" {
-		t.Fatalf("filtered choices = %v", m.picker.choices)
+	if len(m.picker.choices()) != 1 || m.picker.choices()[0] != "sess-alpha" {
+		t.Fatalf("filtered choices = %v", m.picker.choices())
 	}
-	if len(m.picker.metas) != 1 || m.picker.metas[0].UID != "sess-alpha" {
-		t.Fatalf("filtered metas = %+v", m.picker.metas)
+	if len(m.picker.metas()) != 1 || m.picker.metas()[0].UID != "sess-alpha" {
+		t.Fatalf("filtered metas = %+v", m.picker.metas())
 	}
 	if m.picker.cursor != 0 {
 		t.Fatalf("cursor should reset after filter, got %d", m.picker.cursor)
@@ -707,8 +707,8 @@ func TestModelPickerSearchFiltersChoices(t *testing.T) {
 	})
 	m = typeKey(m, "QWEN")
 
-	if len(m.picker.choices) != 1 || m.picker.choices[0] != "qwen2.5:7b" {
-		t.Fatalf("filtered choices = %v", m.picker.choices)
+	if len(m.picker.choices()) != 1 || m.picker.choices()[0] != "qwen2.5:7b" {
+		t.Fatalf("filtered choices = %v", m.picker.choices())
 	}
 	if m.picker.cursor != 0 {
 		t.Fatalf("cursor should reset after filter, got %d", m.picker.cursor)

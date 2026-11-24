@@ -49,13 +49,13 @@ func TestEffortPickerSearchesLabels(t *testing.T) {
 	m := openTestPicker(t, newTestModel(), testEffortOpen(make(chan string, 1)))
 
 	m = typeKey(m, "current")
-	if len(m.picker.choices) != 1 || m.picker.choices[0] != "medium" || m.picker.labels[0] != "medium" {
-		t.Fatalf("filtered = %v / %v, want the current level", m.picker.choices, m.picker.labels)
+	if len(m.picker.choices()) != 1 || m.picker.choices()[0] != "medium" || m.picker.labels()[0] != "medium" {
+		t.Fatalf("filtered = %v / %v, want the current level", m.picker.choices(), m.picker.labels())
 	}
 
 	m.setPickerQuery("high")
-	if len(m.picker.choices) != 2 || m.picker.choices[0] != "default" || m.picker.choices[1] != "high" {
-		t.Fatalf("search high = %v, want default (high) and high", m.picker.choices)
+	if len(m.picker.choices()) != 2 || m.picker.choices()[0] != "default" || m.picker.choices()[1] != "high" {
+		t.Fatalf("search high = %v, want default (high) and high", m.picker.choices())
 	}
 }
 
@@ -78,7 +78,7 @@ func TestEffortPickerViewRenders(t *testing.T) {
 // row's own colors when the cursor is on it.
 func TestEffortPickerCurrentMarkIsPurple(t *testing.T) {
 	m := openTestPicker(t, newTestModelAt(80, 24), testEffortOpen(make(chan string, 1)))
-	purple := pickerCurrentStyle.Render(pickerCurrentMark)
+	purple := accentStyle.Render(pickerCurrentMark)
 
 	if strings.Contains(m.View(), purple) {
 		t.Fatal("the selected row's <current> should not be drawn purple on the purple highlight")

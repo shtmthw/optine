@@ -16,11 +16,6 @@ import (
 // wrap; anything malformed or too wide falls back to prose rendering
 // (caller checks the second return).
 
-var (
-	tableSepStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("99"))
-)
-
 // minTableColW floors proportional shrinking; narrower tables fall back.
 const minTableColW = 6
 
@@ -88,9 +83,9 @@ func tryTableBlock(lines []string, i, width int) (out string, next int, ok bool)
 	}
 
 	var b strings.Builder
-	rail := tableSepStyle.Render("│")
-	sep := tableSepStyle.Render("┼")
-	dash := tableSepStyle.Render("─")
+	rail := accentStyle.Render("│")
+	sep := accentStyle.Render("┼")
+	dash := accentStyle.Render("─")
 
 	// header is rows[0]; wrap its cells first
 	header := make([][][]styledWord, n)
@@ -103,7 +98,7 @@ func tryTableBlock(lines []string, i, width int) (out string, next int, ok bool)
 		for ci, cell := range r {
 			body[ci] = wrapCellLines(cell, widths[ci])
 		}
-		emitRowLines(&b, body, widths, align, agentTextBase, rail, sep, dash, false)
+		emitRowLines(&b, body, widths, align, agentStyle, rail, sep, dash, false)
 	}
 	return strings.TrimRight(b.String(), "\n"), j, true
 }
@@ -180,58 +175,43 @@ func padTableCell(text string, vis, colW, align int) string {
 	}
 }
 
-// fitTableWidths shares avail width proportionally; nil means fall back.
+// fitTableWidths shares the width between the columns; nil means fall back.
+// Columns that fit keep their natural width (at least minTableColW);
+// otherwise each gets a share proportional to it.
 func fitTableWidths(natural []int, n, width int) []int {
-	rails := 3*n + 1 // "│ " + (" │ ")*(n-1) + " │"
-	avail := width - rails
+	avail := width - (3*n + 1) // "│ " + (" │ ")*(n-1) + " │"
 	if avail < n*minTableColW {
 		return nil
 	}
-	total := 0
-	for _, w := range natural {
-		total += w
-	}
-	if total <= avail {
-		out := make([]int, n)
-		copy(out, natural)
-		for i, w := range out {
-			if w < minTableColW {
-				out[i] = minTableColW
-			}
-		}
-		// re-check after flooring
-		sum := 0
-		for _, w := range out {
-			sum += w
-		}
-		if sum > avail {
-			return fitTableWidthsShrink(natural, n, avail)
-		}
-		return out
-	}
-	return fitTableWidthsShrink(natural, n, avail)
-}
 
-func fitTableWidthsShrink(natural []int, n, avail int) []int {
 	total := 0
 	for _, w := range natural {
 		total += w
 	}
+
 	out := make([]int, n)
+	if total <= avail {
+		sum := 0
+		for i, w := range natural {
+			out[i] = max(w, minTableColW)
+			sum += out[i]
+		}
+		if sum <= avail {
+			return out
+		}
+	}
+
 	assigned := 0
 	for i, w := range natural {
-		share := w * avail / total
-		if share < minTableColW {
-			share = minTableColW
-		}
-		out[i] = share
-		assigned += share
+		out[i] = max(w*avail/total, minTableColW)
+		assigned += out[i]
 	}
 	// fix rounding drift on the last column
 	out[n-1] -= assigned - avail
 	if out[n-1] < minTableColW {
 		return nil
 	}
+
 	return out
 }
 
@@ -248,10 +228,11 @@ func runLineLen(wl []styledWord) int {
 	return n
 }
 
-// splitBreaks splits <br> variants into in-cell lines.
+var breakReplacer = strings.NewReplacer("<br>", "\n", "<br/>", "\n", "<br />", "\n", "<BR>", "\n", "<BR/>", "\n", "<BR />", "\n")
+
+// splitBreaks splits <br> variants into separate lines.
 func splitBreaks(s string) []string {
-	r := strings.NewReplacer("<br>", "\n", "<br/>", "\n", "<br />", "\n", "<BR>", "\n", "<BR/>", "\n", "<BR />", "\n")
-	return strings.Split(r.Replace(s), "\n")
+	return strings.Split(breakReplacer.Replace(s), "\n")
 }
 
 // isTableRow reports a line shaped like a table row.

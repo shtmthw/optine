@@ -49,16 +49,16 @@ func TestRewindPickerSearchesMessageText(t *testing.T) {
 	m := openTestPicker(t, newTestModel(), pickerOpenMsg{kind: pickerRewind, turns: testTurns(), result: make(chan string, 1)})
 
 	m = typeKey(m, "TESTS")
-	if len(m.picker.choices) != 1 || m.picker.choices[0] != "2" {
-		t.Fatalf("filtered choices = %v, want [2]", m.picker.choices)
+	if len(m.picker.choices()) != 1 || m.picker.choices()[0] != "2" {
+		t.Fatalf("filtered choices = %v, want [2]", m.picker.choices())
 	}
-	if len(m.picker.turns) != 1 || m.picker.turns[0].Number != 2 {
-		t.Fatalf("filtered turns = %+v", m.picker.turns)
+	if len(m.picker.turns()) != 1 || m.picker.turns()[0].Number != 2 {
+		t.Fatalf("filtered turns = %+v", m.picker.turns())
 	}
 
 	m.setPickerQuery("#1")
-	if len(m.picker.choices) != 1 || m.picker.choices[0] != "1" {
-		t.Fatalf("search by number = %v, want [1]", m.picker.choices)
+	if len(m.picker.choices()) != 1 || m.picker.choices()[0] != "1" {
+		t.Fatalf("search by number = %v, want [1]", m.picker.choices())
 	}
 }
 

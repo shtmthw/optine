@@ -50,11 +50,15 @@ type Config struct {
 
 // Message is one conversation turn in provider-neutral form. The system
 // prompt lives in Session.SystemPrompt and is prepended by request builders.
+// Kind says what the message is (see MessageKind); request builders send
+// Text, not Content.
 type Message struct {
-	Role       string     `json:"role"`
-	Content    string     `json:"content"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	Role       string      `json:"role"`
+	Kind       MessageKind `json:"kind,omitempty"`
+	Content    string      `json:"content"`
+	Tool       string      `json:"tool,omitempty"` // KindToolResult: the tool that produced it
+	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
+	ToolCallID string      `json:"tool_call_id,omitempty"`
 }
 
 // ToolCall is a provider-neutral tool invocation.
@@ -185,7 +189,13 @@ const InterruptedNotice = "[Request interrupted by user]"
 // AppendInterrupted records that the user interrupted the current run. It is
 // not a user message, so TotalUserMessages (and snapshot numbering) is kept.
 func (s *Session) AppendInterrupted() {
-	s.Messages = append(s.Messages, Message{Role: "user", Content: InterruptedNotice})
+	s.Messages = append(s.Messages, Message{Role: "user", Kind: KindInterrupt, Content: InterruptedNotice})
+}
+
+// AppendNote tells the model something the harness did, such as /revert
+// putting files back. Like the interrupt marker it is not a user message.
+func (s *Session) AppendNote(content string) {
+	s.Messages = append(s.Messages, Message{Role: "user", Kind: KindNote, Content: content})
 }
 
 // RecordPromptTokens stores the provider's measured prompt size. Zero keeps

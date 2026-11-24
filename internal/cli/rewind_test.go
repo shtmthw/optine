@@ -261,12 +261,8 @@ func TestApplyRewindSavesShortenedHistory(t *testing.T) {
 	f.run("two", func() { f.write("a.txt", "a2\n") })
 	f.sess.RunCount = 2 // Commit skips sessions that never ran
 
-	reSess, err := applyRewind(f.sess, f.configDir, 2)
-	if err != nil {
+	if err := applyRewind(f.sess, f.configDir, 2); err != nil {
 		t.Fatalf("applyRewind: %v", err)
-	}
-	if reSess != nil {
-		t.Fatalf("an uncompacted session got a reconstructed session: %+v", reSess.Messages)
 	}
 
 	if f.read("a.txt") != "a1\n" {
@@ -333,25 +329,27 @@ func TestOpenRewindNamesDroppedCompactions(t *testing.T) {
 	}
 }
 
-// Applying a rewind past the latest compaction drops it, saves the shorter
-// list, and returns a reconstructed session rebuilt from the compaction left, so the next run
-// is not sent the rewound messages.
-func TestApplyRewindRebuildsTheReconstructedSession(t *testing.T) {
+// Applying a rewind past the latest compaction drops it and saves the shorter
+// list; the model is then sent what follows the compaction left, and never
+// the rewound messages.
+func TestApplyRewindMovesWhatTheModelIsSent(t *testing.T) {
 	freshAuth(t)
 
 	f := compactedFixture(t)
 
-	reSess, err := applyRewind(f.sess, f.configDir, 3)
-	if err != nil {
+	if err := applyRewind(f.sess, f.configDir, 3); err != nil {
 		t.Fatalf("applyRewind: %v", err)
 	}
 
 	var got []string
-	for _, msg := range reSess.Messages {
+	for _, msg := range f.sess.ModelMessages() {
 		got = append(got, msg.Content)
 	}
-	if want := []string{"summary of 1", "two", "done: two"}; !slices.Equal(got, want) {
-		t.Fatalf("reSess = %q, want %q", got, want)
+	if want := []string{"two", "done: two"}; !slices.Equal(got, want) {
+		t.Fatalf("the model is sent %q, want %q", got, want)
+	}
+	if prompt := f.sess.ModelSystemPrompt(); !strings.HasSuffix(prompt, "summary of 1") {
+		t.Fatalf("system prompt = %q, want it to end with compaction #1's summary", prompt)
 	}
 
 	saved, err := harnessSession.Load(f.sess.UID)
@@ -365,12 +363,30 @@ func TestApplyRewindRebuildsTheReconstructedSession(t *testing.T) {
 		t.Fatalf("a.txt = %q, want the state before message 3", f.read("a.txt"))
 	}
 
-	// Going back past the last compaction leaves no reconstructed session.
-	reSess, err = applyRewind(f.sess, f.configDir, 1)
-	if err != nil {
+	// Going back past the last compaction sends the whole history again.
+	if err := applyRewind(f.sess, f.configDir, 1); err != nil {
 		t.Fatalf("second applyRewind: %v", err)
 	}
-	if reSess != nil || f.sess.IsCompacted() {
-		t.Fatalf("rewinding past every compaction left reSess=%v compactions=%+v", reSess, f.sess.Compactions)
+	if f.sess.IsCompacted() || len(f.sess.ModelMessages()) != len(f.sess.Messages) {
+		t.Fatalf("rewinding past every compaction left compactions=%+v", f.sess.Compactions)
+	}
+}
+
+// /revert tells the model which files it put back. In a compacted session the
+// note must still reach the model, and it must not count as one of the user's
+// messages, so /rewind and snapshot numbering stay where they were.
+func TestRevertNoteReachesACompactedModel(t *testing.T) {
+	f := compactedFixture(t)
+	before := len(f.sess.UserTurns())
+
+	restoreLatestRun(f.sess, f.configDir, false)
+
+	sent := f.sess.ModelMessages()
+	note := sent[len(sent)-1]
+	if note.Kind != harnessSession.KindNote || !strings.Contains(note.Content, "Reverted: a.txt") {
+		t.Fatalf("the model is not told about the revert: %+v", note)
+	}
+	if len(f.sess.UserTurns()) != before || f.sess.TotalUserMessages != before {
+		t.Fatalf("the note counted as a user message: turns=%d count=%d, want %d", len(f.sess.UserTurns()), f.sess.TotalUserMessages, before)
 	}
 }

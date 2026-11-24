@@ -1,3 +1,4 @@
 # Local golden transcript tests and fixturess.
 /golden_test.go
 /testdata/
+/snapshot_test.go

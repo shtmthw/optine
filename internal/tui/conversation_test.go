@@ -168,9 +168,9 @@ func TestResumedEnvelopeSessionRendersTools(t *testing.T) {
 		Kind: harnessSession.Envelope,
 		Messages: []harnessSession.Message{
 			{Role: "user", Content: "run it"},
-			{Role: "assistant", Content: `{"type":"tool_call","tool":"bash","arguments":{"command":"ls"}}`},
-			{Role: "user", Content: "TOOL_RESULT\ntool: bash\n\nresult:\nfile.go\n\nUse this result to continue solving the user's request. More instructions."},
-			{Role: "assistant", Content: `{"type":"final_answer","content":"done"}`},
+			harnessSession.EnvelopeReply(`{"type":"tool_call","tool":"bash","arguments":{"command":"ls"}}`),
+			harnessSession.EnvelopeToolResult("bash", "file.go"),
+			harnessSession.EnvelopeReply(`{"type":"final_answer","content":"done"}`),
 		},
 	}
 
