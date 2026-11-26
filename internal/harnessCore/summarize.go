@@ -2,6 +2,7 @@ package harnessCore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -41,12 +42,32 @@ func Summarize(ctx context.Context, provider, modelName, systemPrompt, prompt st
 		return "", err
 	}
 
-	content = strings.TrimSpace(content)
+	content = stripThinking(strings.TrimSpace(content))
 	if content == "" {
 		return "", ErrEmptyFinalAnswer
 	}
 
 	return content, nil
+}
+
+// ErrSummaryCutOff means the summary stopped at the provider's length limit.
+var ErrSummaryCutOff = errors.New("the summary was cut off at the provider's length limit")
+
+// stripThinking drops a leading <think>…</think> block, which reasoning models
+// served without a reasoning parser put in the reply. An unclosed block is all
+// reasoning, so nothing is left.
+func stripThinking(content string) string {
+	rest, ok := strings.CutPrefix(content, "<think>")
+	if !ok {
+		return content
+	}
+
+	_, answer, closed := strings.Cut(rest, "</think>")
+	if !closed {
+		return ""
+	}
+
+	return strings.TrimSpace(answer)
 }
 
 func summarizeOllama(ctx context.Context, modelName, systemPrompt, prompt string) (string, error) {
@@ -62,6 +83,9 @@ func summarizeOllama(ctx context.Context, modelName, systemPrompt, prompt string
 	var response dataTypes.NativeToolChatResponse
 	if err := postJSON(ctx, ollamaChatURL, body, &response); err != nil {
 		return "", err
+	}
+	if response.DoneReason == "length" {
+		return "", ErrSummaryCutOff
 	}
 
 	return response.Message.Content, nil
@@ -85,6 +109,9 @@ func summarizeOpenAI(ctx context.Context, chatURL, apiKey, modelName, systemProm
 
 	if len(response.Choices) == 0 {
 		return "", ErrNoChoices
+	}
+	if response.Choices[0].FinishReason == "length" {
+		return "", ErrSummaryCutOff
 	}
 
 	return response.Choices[0].Message.Content, nil

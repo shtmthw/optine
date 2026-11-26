@@ -54,6 +54,8 @@ type NativeToolChatResponse struct {
 	Message NativeTooltypeMessage `json:"message"`
 	// PromptEvalCount is Ollama's measured prompt size.
 	PromptEvalCount int `json:"prompt_eval_count,omitempty"`
+	// DoneReason is "length" when the reply hit the output limit.
+	DoneReason string `json:"done_reason,omitempty"`
 }
 
 // OpenAI-compatible shapes, used by vLLM and OpenRouter. They differ from

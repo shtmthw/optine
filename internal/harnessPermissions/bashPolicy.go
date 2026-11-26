@@ -125,6 +125,10 @@ func PolicyForAction(a Action, root string) (Decision, string) {
 		if InsideRoot(root, p.Path) || approvedPath(p.Path) {
 			continue
 		}
+		// Reading saved tool output needs no approval; writing to it does.
+		if p.Mode == Read && InsideSavedToolOutput(p.Path) {
+			continue
+		}
 		return Ask, "touches " + p.Path + ", outside approved directories"
 	}
 	if a.Class&Delete != 0 {

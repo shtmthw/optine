@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattthew/optine/internal/harnessPermissions"
 	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/mattthew/optine/internal/harnessSnapshotter"
 	"github.com/mattthew/optine/internal/tui"
@@ -388,5 +389,62 @@ func TestRevertNoteReachesACompactedModel(t *testing.T) {
 	}
 	if len(f.sess.UserTurns()) != before || f.sess.TotalUserMessages != before {
 		t.Fatalf("the note counted as a user message: turns=%d count=%d, want %d", len(f.sess.UserTurns()), f.sess.TotalUserMessages, before)
+	}
+}
+
+func TestApplyRewindForgetsSavedToolOutput(t *testing.T) {
+	freshAuth(t)
+
+	f := newRewindFixture(t, false)
+	f.write("a.txt", "a0\n")
+	f.run("one", func() { f.write("a.txt", "a1\n") })
+	f.run("two", func() { f.write("a.txt", "a2\n") })
+	f.run("three", func() { f.write("a.txt", "a3\n") })
+	f.sess.RunCount = 3
+
+	dir := filepath.Join(harnessPermissions.SavedToolOutputRoot(), f.sess.UID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"m1-bash-1.txt", "m2-bash-2.txt", "m3-read_file-3.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := applyRewind(f.sess, f.configDir, 2); err != nil {
+		t.Fatalf("applyRewind: %v", err)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "m1-bash-1.txt" {
+		t.Fatalf("saved output after rewinding to message 2: %v %v, want only message 1's", entries, err)
+	}
+}
+
+func TestOpenRewindRestoresAMessageThatWasCutDown(t *testing.T) {
+	freshAuth(t)
+
+	full := "please look at this log\n" + strings.Repeat("a long pasted line\n", 2000)
+	saved := filepath.Join(t.TempDir(), "m1-message-1.txt")
+	if err := os.WriteFile(saved, []byte(full), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cut := "please look at this log\n[... this message was 38024 bytes in 2001 lines, too large for the context window; this shows its first 24 and last 19 bytes. The full message is saved at " + saved + ": read it with read_file and start_line/end_line, or grep it with bash, to see the rest ...]\na long pasted line\n"
+
+	sess := &harnessSession.Session{UID: "s"}
+	sess.AppendUser(cut)
+	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
+	sess.AppendUser("a short one")
+	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
+
+	stubPickRewind(t, 1)
+	if _, result := openRewind(sess, 0); result.Input != full {
+		t.Fatalf("prompt got %d bytes back, want the full %d", len(result.Input), len(full))
+	}
+
+	stubPickRewind(t, 2)
+	if _, result := openRewind(sess, 0); result.Input != "a short one" {
+		t.Fatalf("an ordinary message came back as %q", result.Input)
 	}
 }

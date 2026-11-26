@@ -161,43 +161,67 @@ func twoTurnSession(t *testing.T, kind harnessSession.Kind) *harnessSession.Sess
 	return sess
 }
 
-// compactTurnOne stands in for the cli package's compaction: it leaves sess
-// the way the real one does (compaction #1, cleared prompt size) with the
-// first turn compacted.
-func compactTurnOne(sess *harnessSession.Session) {
+// nearlyFull is over the 75% compaction threshold, under the 90% stop.
+const nearlyFull = harnessSession.DefaultContextLimit * 85 / 100
+
+// compactTurnOne stands in for the cli compaction: it compacts turn one and
+// rescales the measured size, and refuses once that is done.
+func compactTurnOne(sess *harnessSession.Session) bool {
+	if sess.IsCompacted() {
+		return false
+	}
+
 	sess.AddCompaction(compactedMarker, 1)
-	sess.LastPromptTokens = 0
+	sess.RescalePromptTokens()
+
+	return true
 }
 
-// A run whose requests outgrow the context window is compacted between two
-// requests and then carries on by itself, its next requests cut from the
-// compacted session. Both tool-calling responses report a nearly full window,
-// but midRunCompact tries once per run, so only the first one triggers a
-// compaction.
+// A tool result pushes the next request past three quarters, so the loop
+// compacts before it, and the later requests are cut from the compacted
+// session.
 func TestMidRunCompactionAppliesToTheNextRequest(t *testing.T) {
+	bigName := strings.Repeat("x", 5_500)
+
 	for _, loop := range midRunLoops {
 		t.Run(loop.name, func(t *testing.T) {
-			log := recordingServer(t, loop.urlVar, func(call int) string {
-				if call <= 2 {
-					return withPromptTokens(loop.toolCall(), overLimit)
+			var log *requestLog
+			log = recordingServer(t, loop.urlVar, func(call int) string {
+				measured := promptCharsOf(t, log.all()[call-1]) / 4
+				switch call {
+				case 1:
+					return withPromptTokens(strings.Replace(loop.toolCall(), unknownTool, bigName, 1), measured)
+				case 2:
+					return withPromptTokens(loop.toolCall(), measured)
 				}
 
-				return loop.final()
+				return withPromptTokens(loop.final(), measured)
 			})
 
-			sess := twoTurnSession(t, loop.kind)
+			sess := testSession(t, loop.kind)
+			sess.ContextLimit = harnessSession.DefaultContextLimit
+			// A first turn of about half the window.
+			sess.AppendUser("first question")
+			sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: firstTurnAnswer + " " + strings.Repeat("a", 14_000)})
+			sess.AppendUser("second question")
 
-			compactions := 0
+			attempts, compactions := 0, 0
 
-			out, err := loop.run(sess, func() {
-				compactions++
-				compactTurnOne(sess)
+			out, err := loop.run(sess, func() bool {
+				attempts++
+				if compactTurnOne(sess) {
+					compactions++
+					return true
+				}
+				return false
 			})
 			if err != nil || out != "done" {
 				t.Fatalf("run did not finish after compacting: out=%q err=%v", out, err)
 			}
-			if compactions != 1 {
-				t.Fatalf("compactions = %d, want 1 per run", compactions)
+			// The envelope loop's longer system prompt leaves it just over
+			// three quarters, so it tries once more and is refused.
+			if compactions != 1 || attempts < 1 || attempts > 2 {
+				t.Fatalf("compactions = %d of %d attempts, want 1 of 1 or 2", compactions, attempts)
 			}
 
 			bodies := log.all()
@@ -232,10 +256,9 @@ func TestMidRunCompactionAppliesToTheNextRequest(t *testing.T) {
 	}
 }
 
-// However full the window already is, a run's first request still goes out:
-// the prompt size only changes when a request is made, so compacting before
-// it could leave a session that never answers again.
-func TestNoMidRunCompactionBeforeFirstRequest(t *testing.T) {
+// The estimate alone never stops a run's first request: it can be wrong, and a
+// provider that really cannot take the request says so.
+func TestFirstRequestAlwaysGoesOut(t *testing.T) {
 	for _, loop := range midRunLoops {
 		t.Run(loop.name, func(t *testing.T) {
 			log := recordingServer(t, loop.urlVar, func(int) string {
@@ -243,16 +266,20 @@ func TestNoMidRunCompactionBeforeFirstRequest(t *testing.T) {
 			})
 
 			sess := twoTurnSession(t, loop.kind)
-			sess.LastPromptTokens = overLimit
+			sess.ContextLimit = harnessSession.DefaultContextLimit
+			sess.RecordPromptTokens(2 * overLimit)
+			if !sess.WouldOverflow() {
+				t.Fatal("setup: the estimate does not overflow the window")
+			}
 
-			compactions := 0
+			attempts := 0
 
-			out, err := loop.run(sess, func() { compactions++ })
+			out, err := loop.run(sess, func() bool { attempts++; return false })
 			if err != nil || out != "done" {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
-			if compactions != 0 {
-				t.Fatalf("compactions = %d, want 0: the run made no second request", compactions)
+			if attempts != 1 {
+				t.Fatalf("compaction attempts = %d, want 1 before the first request", attempts)
 			}
 			if n := len(log.all()); n != 1 {
 				t.Fatalf("provider requests = %d, want 1", n)
@@ -261,14 +288,14 @@ func TestNoMidRunCompactionBeforeFirstRequest(t *testing.T) {
 	}
 }
 
-// A compaction that compacts nothing leaves the session as it was. The run
-// goes on with the full history and does not ask again.
+// A refused compaction is not retried, and the run goes on while the request
+// still fits.
 func TestFailedMidRunCompactionKeepsRunGoing(t *testing.T) {
 	for _, loop := range midRunLoops {
 		t.Run(loop.name, func(t *testing.T) {
 			log := recordingServer(t, loop.urlVar, func(call int) string {
 				if call <= 2 {
-					return withPromptTokens(loop.toolCall(), overLimit)
+					return withPromptTokens(loop.toolCall(), nearlyFull)
 				}
 
 				return loop.final()
@@ -277,7 +304,7 @@ func TestFailedMidRunCompactionKeepsRunGoing(t *testing.T) {
 			sess := twoTurnSession(t, loop.kind)
 			compactions := 0
 
-			out, err := loop.run(sess, func() { compactions++ })
+			out, err := loop.run(sess, func() bool { compactions++; return false })
 			if err != nil || out != "done" {
 				t.Fatalf("out=%q err=%v", out, err)
 			}
@@ -305,7 +332,7 @@ func TestNoCallbackNoMidRunCompaction(t *testing.T) {
 		t.Run(loop.name, func(t *testing.T) {
 			log := recordingServer(t, loop.urlVar, func(call int) string {
 				if call == 1 {
-					return withPromptTokens(loop.toolCall(), overLimit)
+					return withPromptTokens(loop.toolCall(), nearlyFull)
 				}
 
 				return loop.final()
@@ -340,11 +367,12 @@ func TestAgentLoopInterruptAfterMidRunCompaction(t *testing.T) {
 	_, err := AgentLoop(ctx, sess,
 		dataTypes.AgentConfig{Provider: "Ollama", Model: "test-model", NativeToolCalling: true},
 		"second question", bufio.NewReader(strings.NewReader("")),
-		func() {
-			compactTurnOne(sess)
-			compacted = true
+		func() bool {
+			ok := compactTurnOne(sess)
+			compacted = compacted || ok
 			// The user stops the run while it is compacting.
 			cancel()
+			return ok
 		})
 	if !errors.Is(err, ErrInterrupted) {
 		t.Fatalf("err = %v, want ErrInterrupted", err)
@@ -363,5 +391,118 @@ func TestAgentLoopInterruptAfterMidRunCompaction(t *testing.T) {
 	}
 	if last := loaded.Messages[len(loaded.Messages)-1]; !loaded.IsCompacted() || last.Content != harnessSession.InterruptedNotice {
 		t.Fatalf("saved session: compactions=%+v last=%+v", loaded.Compactions, last)
+	}
+}
+
+func TestFitCountsToolResultsAppendedSinceTheMeasurement(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		resultChars int
+		want        int
+	}{
+		{"a result that fills the window", 40_000, 1},
+		{"a small result", 100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := testSession(t, harnessSession.OllamaNative)
+			sess.SystemPrompt = "sys"
+			sess.ContextLimit = harnessSession.DefaultContextLimit
+			addFirstTurn(sess)
+			sess.AppendUser("second question")
+
+			// Measured at 4 bytes a token, far under the threshold.
+			sess.RecordPromptTokens(sess.EstimatePromptTokens())
+			measured := sess.LastPromptTokens
+			if measured >= overLimit*3/4 {
+				t.Fatalf("setup: measured %d is already past the threshold", measured)
+			}
+
+			sess.Messages = append(sess.Messages,
+				harnessSession.Message{Role: "assistant", ToolCalls: []harnessSession.ToolCall{{ID: "call_1", Name: "bash", Arguments: map[string]any{"command": "cat big.log"}}}},
+				harnessSession.Message{Role: "tool", ToolCallID: "call_1", Content: strings.Repeat("o", tc.resultChars)},
+			)
+
+			attempts := 0
+			fit := newContextFitter(sess, func() bool { attempts++; return false })
+			_ = fit.beforeRequest()
+			_ = fit.beforeRequest()
+
+			if attempts != tc.want {
+				t.Fatalf("compaction attempts = %d, want %d (measured %d, estimate now %d)", attempts, tc.want, measured, sess.EstimatePromptTokens())
+			}
+			if sess.LastPromptTokens != measured {
+				t.Fatalf("LastPromptTokens changed from %d to %d", measured, sess.LastPromptTokens)
+			}
+		})
+	}
+}
+
+// promptCharsOf is a request's message content size, which the scripted
+// provider reports at 4 bytes a token.
+func promptCharsOf(t *testing.T, body string) int {
+	t.Helper()
+
+	var req struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatalf("decode request: %v", err)
+	}
+
+	n := 0
+	for _, msg := range req.Messages {
+		n += len(msg.Content)
+	}
+
+	return n
+}
+
+// The check counts a tool result appended after the last measurement.
+func TestMidRunCompactionSeesAToolResultInEveryLoop(t *testing.T) {
+	// An unknown tool's result repeats its name: a 5,500-byte result, under the cut.
+	name := strings.Repeat("x", 5_500)
+
+	for _, loop := range midRunLoops {
+		t.Run(loop.name, func(t *testing.T) {
+			var log *requestLog
+			log = recordingServer(t, loop.urlVar, func(call int) string {
+				if call == 1 {
+					measured := promptCharsOf(t, log.all()[0]) / 4
+					return withPromptTokens(strings.Replace(loop.toolCall(), unknownTool, name, 1), measured)
+				}
+
+				return loop.final()
+			})
+
+			sess := testSession(t, loop.kind)
+			sess.SystemPrompt = "sys"
+			sess.ContextLimit = harnessSession.DefaultContextLimit
+			// A first turn of about half the window.
+			sess.AppendUser("first question")
+			sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: firstTurnAnswer + " " + strings.Repeat("a", 18_000)})
+			sess.AppendUser("second question")
+
+			compactions := 0
+			out, err := loop.run(sess, func() bool {
+				compactions++
+				return compactTurnOne(sess)
+			})
+			if err != nil || out != "done" {
+				t.Fatalf("run: out=%q err=%v", out, err)
+			}
+			if compactions != 1 {
+				t.Fatalf("compactions = %d, want 1: the tool result was appended after the measurement", compactions)
+			}
+
+			requests := log.all()
+			if len(requests) != 2 {
+				t.Fatalf("requests = %d, want 2", len(requests))
+			}
+			if _, system := requestRoles(t, requests[1]); !strings.Contains(system, compactedMarker) {
+				t.Fatal("the request after the tool result was not cut from the compacted session")
+			}
+		})
 	}
 }

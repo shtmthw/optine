@@ -153,6 +153,36 @@ func (s *Session) promptChars() int {
 	return n
 }
 
+// NearlyFull reports whether the next request would take three quarters of
+// the window. Every automatic compaction starts from this check.
+func (s *Session) NearlyFull() (bool, error) {
+	if s.ContextLimit <= 0 {
+		return false, fmt.Errorf("invalid context limit: %d", s.ContextLimit)
+	}
+
+	return s.EstimatePromptTokens() >= s.ContextLimit-s.ContextLimit/4, nil
+}
+
+// WouldOverflow reports whether the next request would leave under a tenth of
+// the window for the reply.
+func (s *Session) WouldOverflow() bool {
+	return s.ContextLimit > 0 && s.EstimatePromptTokens() >= s.ContextLimit-s.ContextLimit/10
+}
+
+// RescalePromptTokens re-estimates LastPromptTokens at the measured ratio
+// after the history changed without a request, such as by compaction.
+func (s *Session) RescalePromptTokens() {
+	s.LastPromptTokens = s.EstimatePromptTokens()
+	s.lastPromptChars = s.promptChars()
+}
+
+// EstimatePromptTokens estimates the next request's size: the last measurement
+// scaled to what is sent now, so messages appended since it count. With
+// nothing measured it falls back to charsPerToken.
+func (s *Session) EstimatePromptTokens() int {
+	return estimatePromptTokens(s.promptChars(), s.LastPromptTokens, s.lastPromptChars)
+}
+
 // estimatePromptTokens estimates a prompt of chars characters at the tokens
 // per character of the last measured prompt (measuredTokens for measuredChars
 // characters), so it matches the model's tokenizer and the kind of text in the

@@ -152,8 +152,12 @@ func nonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reade
 
 	turns := baseTurns
 	badBodies := 0
-	triedCompact := false
+	fit := newContextFitter(sess, compact)
 	for turn := 0; turn < turns; turn++ {
+		if err := fit.beforeRequest(); err != nil {
+			return "", err
+		}
+
 		reply, promptTokens, err := chat(ctx, sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), chatURL, apiKey, effort)
 		if err != nil {
 			if errors.Is(err, ErrMalformedJSON) {
@@ -165,6 +169,13 @@ func nonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reade
 				log.Printf("non-native turn %d: malformed body (%d/%d), asking model to re-issue", turn+1, badBodies, maxBadBodies)
 				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
+			}
+			if retry, end := fit.tooLong(err); retry {
+				turns = extendTurns(turns)
+				log.Printf("non-native turn %d: the request was too long for the context window; sending it again shrunk", turn+1)
+				continue
+			} else if end != nil {
+				return "", end
 			}
 			return "", err
 		}
@@ -192,6 +203,7 @@ func nonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reade
 
 		case "tool_call":
 			result := runTool(ctx, reader, envelope.Tool, envelope.Arguments)
+			result = limitToolResults(sess, []harnessSession.ToolCall{{Name: envelope.Tool, Arguments: envelope.Arguments}}, []string{result})[0]
 
 			// Keep the request and result together. The envelope protocol has
 			// no tool role, so the result goes back as a user message.
@@ -201,10 +213,6 @@ func nonNativeAgentCall(ctx context.Context, sess *harnessSession.Session, reade
 			)
 
 			turns = extendTurns(turns)
-
-			// The run goes on with another request; compact first if the
-			// last one filled most of the context window.
-			midRunCompact(sess, compact, &triedCompact)
 
 		default:
 			return "", fmt.Errorf(

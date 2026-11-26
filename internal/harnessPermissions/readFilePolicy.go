@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"strings"
 )
@@ -52,7 +51,6 @@ func ReadFilePolicy(arguments map[string]any, reader *bufio.Reader) (string, err
 	if err != nil {
 		return "", fmt.Errorf("resolving path %q: %w", path, err)
 	}
-	log.Println("file path: ", realPath)
 
 	realDir := filepath.Dir(realPath)
 
@@ -77,11 +75,10 @@ func ReadFilePolicy(arguments map[string]any, reader *bufio.Reader) (string, err
 		}
 	}
 
-	if approvedDirs[realDir] {
+	// Saved tool output is output the model was already given.
+	if approvedDirs[realDir] || InsideSavedToolOutput(realPath) {
 		return realPath, nil
 	}
-
-	log.Println("Dir path: ", realDir)
 
 	answer, err := readAsk(reader, realPath,
 		fmt.Sprintf("Wants to read file. Choosing always permits all file tools and safe bash commands directly in %s for this session.", realDir))

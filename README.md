@@ -37,7 +37,8 @@ summarizes older messages when the context window fills up.
 10. Before/after file snapshots for every run and /revert to restore changed or deleted files from the latest run and remove files it created
 11. /effort to set how hard the model reasons, on Ollama, vLLM and OpenRouter models that support it, saved with the session
 12. /rewind to take the conversation and the files back to before any of your messages and edit it before sending again
-13. Compaction: /compact, or automatically once a request fills three quarters of the context window, summarizes the older messages so the session can keep going
+13. Compaction: /compact, or automatically before any request that would fill three quarters of the context window, summarizes the older messages so the session can keep going
+14. Context-window protection: tool output and pasted messages over a quarter of the window are saved in full and sent cut down, a long run clears its older tool results, and a request the provider rejects as too long is shrunk and resent
 
 ## The Planned Implementation Diagram.
 
@@ -51,13 +52,14 @@ The link to it: [Excalidraw](https://excalidraw.com/#room=2399978c9a0befade30e,o
 1. Go 1.27.4, pinned in go.mod
 2. Linux or macOS for the bash tool
 3. Ollama running on localhost:11434, or vLLM on localhost:8000
-4. Optional: an OpenRouter API key, set with /connect, to run hosted models
-5. Optional: git for the git-backed snapshot backend; without it, snapshots use a content-addressed store
+4. For web_search: SearXNG on localhost:8080 (set SEARXNG_BASE_URL to point elsewhere); a Tavily key set with /connect adds Tavily as a second crawler
+5. Optional: an OpenRouter API key, set with /connect, to run hosted models
+6. Optional: git for the git-backed snapshot backend; without it, snapshots use a content-addressed store
 
 ## Build and run
 
 ```
-go build ./...
+go build -o optine ./cmd/agent
 ./optine
 ```
 
@@ -135,27 +137,53 @@ complete snapshot pair is reported and its files are left as they are.
 A compaction that covers the picked message summarizes messages the rewind
 removes, so it is dropped along with any later ones. The model then continues
 from the newest compaction left, or from the full earlier messages if none is
-left, and the /rewind notice says which.
+left, and the /rewind notice says which. The rewind also removes the tool output
+saved for the messages it takes back, and a message that was cut down for the
+window comes back in the prompt in full.
 
 ## Compaction
 
 A long session eventually fills the model's context window. Compaction
-summarizes the oldest 80% of your messages, and the model is then sent that
-summary instead of them. It runs when you type /compact, before a message
-whose last request filled three quarters of the window, and once in the middle
-of a run when a request comes back that full. The yellow "compacting..."
-spinner shows while it works.
+summarizes the oldest 80% of your messages, and the model is sent that summary
+instead of them. The on-screen conversation and the saved history keep
+everything.
 
-The summary is written by a separate request that offers the model no tools,
-so compacting can never run one. The model is sent the latest summary at the
-end of its system prompt, followed by every message after the ones it covers;
-the conversation on screen and the saved history keep everything. A second
-compaction summarizes the first one's summary together with the newer
-messages, and always covers at least one message more than the one before it,
-but never your newest message. Each compaction is saved in the session, numbered from 1 with the
-oldest first, so a /rewind past the newest one can fall back to an older one.
-/compact is refused right after a compaction and while a /rewind is waiting for
-your next message.
+It runs when you type /compact, before a message once the conversation fills
+three quarters of the window, and before any request of a run that would.
+During a run it compacts as often as it can; once only your current message
+is left, it clears the run's older tool results instead, oldest first, each
+saved in full under savedToolOutput. A later request that would still leave
+under a tenth of the window for the reply is not sent and the run ends saying
+so; a run's first request always goes out. If the provider rejects a request
+as too long, the session is shrunk the same way and the request resent, up to
+8 times a run.
+
+The summary comes from a separate request with no tools, sized to fit the
+window: tool output and arguments are cut down, a long history is summarized
+in parts, a summary cut off at the length limit is asked for again at half the
+length, and one that comes back too long is sent back once to be shortened.
+Each compaction covers at least one message more than the last, never your
+newest, and is saved numbered from 1, so a /rewind past the newest falls back
+to an older one. /compact is refused right after a compaction and while a
+/rewind waits for your next message.
+
+## Large tool output
+
+The results of one response may take a quarter of the window together (about
+6 KB on 8,192 tokens, 96 KB on 131,072). Smaller results pass as they are; the
+rest share what is left, and nothing is lost:
+
+- read_file stops at the last whole line that fits and gives the model the
+  start_line to read on from.
+- Other output is saved in full to ~/.config/optine/savedToolOutput/<session>/
+  and the model gets its start and end plus the path. Reading there needs no
+  approval; writing there still asks.
+- edit_file and write_file results are never cut.
+
+A message you send over a quarter of the window is handled the same way, with
+a line on screen saying so; /rewind to it puts the whole text back in the
+prompt. The screen always shows results in full, and a /rewind removes the
+output saved for the messages it takes back.
 
 ## Effort
 
@@ -186,6 +214,8 @@ never as the whole tool. For file tools, a approves that directory for all of
 read_file, edit_file and write_file, and safe bash reads and writes there, for
 the rest of the process. Sensitive file reads, edits and writes always prompt,
 even when their directory is approved; bash refuses sensitive paths outright.
+Reading optine's own saved tool output never prompts, since the model already
+saw it; writing or deleting there still asks.
 
 ## The safety model
 
@@ -194,7 +224,8 @@ the model never chooses it. Every bash command is parsed into a list of
 actions with read, write, delete, network and exec classes. Reads and writes
 inside the workspace run without a prompt unless the path is sensitive, and
 safe reads and writes are also allowed in directories you approve with a file
-tool. Anything outside stays behind a prompt; delete, network and exec actions
+tool. Anything outside stays behind a prompt, except reads of optine's saved
+tool output (symlinks resolved first); delete, network and exec actions
 always ask because their effects cannot be fully known. File writes are create
 only, and any symlink in the parent chain is rejected, so the model cannot
 write through a link you never checked. Every bash decision is recorded
@@ -205,13 +236,14 @@ web_search are not recorded. Bash grants are exact and session scoped; directory
 shared with the other file tools and safe bash reads and writes for the rest of
 the process.
 
-The audit log, the memory notebook, saved sessions and file snapshots live in
-your user config directory under optine, for example ~/.config/optine/audit.jsonl,
-casualMemory.md, sessions/ and the snapshot stores on Linux.
+The audit log, the memory notebook, saved sessions, saved tool output and file
+snapshots live in your user config directory under optine, for example
+~/.config/optine/audit.jsonl, casualMemory.md, sessions/, savedToolOutput/ and
+the snapshot stores on Linux.
 
 ## Project layout
 
-1. internal/harnessCore, the provider agent loops, including recovery tests for malformed replies
+1. internal/harnessCore, the provider agent loops, including recovery tests for malformed replies, plus keeping each request inside the context window and the tool output limit
 2. internal/harnessSession, session history, system prompt cache and disk persistence
 3. internal/harnessSnapshotter, git and content-addressed file snapshots plus revert
 4. internal/harnessDispatch, tool call routing
@@ -222,9 +254,32 @@ casualMemory.md, sessions/ and the snapshot stores on Linux.
 9. internal/approval, the "a human answer is needed" bridge between the harness and the active interface
 10. internal/provider, server probing and capability checks
 11. internal/dataTypes, the shared provider request, response and message types
-12. internal/cli, the launcher, the provider, model and session pickers
+12. internal/cli, the launcher, the provider, model and session pickers, and compaction
 13. internal/tui, the terminal interface, the launcher widgets and the command palette
 14. internal/slashCommands, the one list of slash commands per scope (launcher, local session, remote session)
+15. cmd/agent, the entry point that starts the launcher
+
+## Development
+
+CI (.github/workflows/ci.yml) runs on every push and pull request:
+
+1. gofmt, go vet, go test, go test -race and go build
+2. golangci-lint v2.15.0 with govet, staticcheck and unused (.github/golangci.yml)
+3. govulncheck
+
+To run the same checks locally:
+
+```
+gofmt -l .
+go vet ./...
+go test -race ./...
+golangci-lint run --config .github/golangci.yml ./...
+```
+
+golangci-lint refuses to lint code that targets a newer Go than the one it
+was built with. If it reports that its Go version is lower than the targeted
+1.27.4, rebuild it with the current toolchain:
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0.
 
 ## Status
 
@@ -233,9 +288,26 @@ OpenRouter, with five tools, approvals and an audit log, before/after
 snapshots with /revert and /redo, /rewind for the conversation and its files,
 compaction for long sessions, persisted sessions that survive restarts and
 reopen through an interactive /resume picker, in-session /model and /effort
-switching, and a cached terminal interface. Compaction is still being tested.
-Planned next: a bash sandbox, and hosted OpenAI and Anthropic providers (their
-/connect keys are stored today, but those loops are still under development).
+switching, and a cached terminal interface. Compaction and context-window
+fitting are covered by tests against stand-in providers but not yet tried on
+real models.
+
+Known limits:
+
+1. Ollama may silently cut a run's first request if it is over the window
+2. The model's own tool calls are never cleared to save context
+3. Saved tool output is only removed by /rewind
+4. Compaction keeps the newest 20% of your messages whatever their size, so
+   one large recent run can take several compactions to fit
+5. Bash safety rests on the command classifier and your approvals; commands
+   do not yet run in an OS-level sandbox
+
+Planned next:
+
+1. A bash sandbox, the current focus
+2. A compaction cutoff based on size rather than message count
+3. Hosted OpenAI and Anthropic providers (their /connect keys are stored
+   today, but those loops are still under development)
 
 ## License
 

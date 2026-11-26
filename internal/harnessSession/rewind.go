@@ -56,7 +56,8 @@ func (s *Session) RewindTo(turn UserTurn) {
 	// request measures the rewound one, estimate it, so the check before that
 	// request can still compact a history that no longer fits: one restored
 	// by dropping compactions after a switch to a smaller model, say.
-	s.LastPromptTokens = estimatePromptTokens(s.promptChars(), measuredTokens, measuredChars)
+	s.lastPromptChars = s.promptChars()
+	s.LastPromptTokens = estimatePromptTokens(s.lastPromptChars, measuredTokens, measuredChars)
 }
 
 // TranscriptBefore projects the history before index, which is what the

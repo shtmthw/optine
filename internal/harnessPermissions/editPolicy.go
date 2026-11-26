@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,7 +150,6 @@ func EditFilePolicy(arguments map[string]any, reader *bufio.Reader, isAddition b
 	if err != nil {
 		return "", "", "", fmt.Errorf("resolving path %q: %w", modelPath, err)
 	}
-	log.Println("edit file path: ", realPath)
 
 	fi, err := os.Stat(realPath)
 	if err != nil {
@@ -193,7 +191,6 @@ func EditFilePolicy(arguments map[string]any, reader *bufio.Reader, isAddition b
 			approvedDirs[realDir] = true
 			return realPath, oldString, newString, nil
 		}
-		log.Println("edit dir path: ", realDir)
 		prompt = fmt.Sprintf("Wants to edit a file. Choosing always permits all file tools and safe bash commands directly in %s for this session.", realDir)
 	default: // the whole dir is already approved
 		if linkRemember {

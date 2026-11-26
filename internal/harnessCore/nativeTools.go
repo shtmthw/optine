@@ -100,9 +100,13 @@ func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 	effort := wireEffort("Ollama", sess.EffortSupport, sess.Effort)
 	turns := baseTurns
 	badBodies := 0
-	triedCompact := false
+	fit := newContextFitter(sess, compact)
 
 	for turn := 0; turn < turns; turn++ {
+		if err := fit.beforeRequest(); err != nil {
+			return "", err
+		}
+
 		var response dataTypes.NativeToolChatResponse
 		err := postJSON(ctx, ollamaChatURL, produceOllamaReqBody(sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), effort), &response)
 		if err != nil {
@@ -115,6 +119,13 @@ func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 				log.Printf("ollama turn %d: malformed body (%d/%d), asking model to re-issue", turn+1, badBodies, maxBadBodies)
 				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
+			}
+			if retry, end := fit.tooLong(err); retry {
+				turns = extendTurns(turns)
+				log.Printf("ollama turn %d: the request was too long for the context window; sending it again shrunk", turn+1)
+				continue
+			} else if end != nil {
+				return "", end
 			}
 			return "", err
 		}
@@ -136,10 +147,6 @@ func ollamaToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 		harnessSession.NotifyAssistant(reply.Content)
 		runToolBlock(ctx, reader, sess, reply)
 		turns = extendTurns(turns)
-
-		// The run goes on with another request; compact first if the last
-		// one filled most of the context window.
-		midRunCompact(sess, compact, &triedCompact)
 	}
 
 	return "", ErrMaxInferenceCalls
@@ -151,8 +158,12 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 
 	turns := baseTurns
 	badBodies := 0
-	triedCompact := false
+	fit := newContextFitter(sess, compact)
 	for turn := 0; turn < turns; turn++ {
+		if err := fit.beforeRequest(); err != nil {
+			return "", err
+		}
+
 		var response dataTypes.OpenAIChatResponse
 		err := postJSONAuthorized(ctx, chatURL, apiKey, produceOpenAIReqBody(sess.ModelMessages(), modelName, sess.ModelSystemPrompt(), effort), &response)
 		if err != nil {
@@ -165,6 +176,13 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 				log.Printf("openai turn %d: malformed body (%d/%d), asking model to re-issue", turn, badBodies, maxBadBodies)
 				sess.Messages = append(sess.Messages, harnessSession.RetryNotice(correction))
 				continue
+			}
+			if retry, end := fit.tooLong(err); retry {
+				turns = extendTurns(turns)
+				log.Printf("openai turn %d: the request was too long for the context window; sending it again shrunk", turn)
+				continue
+			} else if end != nil {
+				return "", end
 			}
 			return "", err
 		}
@@ -205,10 +223,6 @@ func openAiToolLoop(ctx context.Context, reader *bufio.Reader, modelName string,
 		harnessSession.NotifyAssistant(reply.Content)
 		runToolBlock(ctx, reader, sess, reply)
 		turns = extendTurns(turns)
-
-		// The run goes on with another request; compact first if the last
-		// one filled most of the context window.
-		midRunCompact(sess, compact, &triedCompact)
 	}
 
 	return "", ErrMaxInferenceCalls
@@ -222,6 +236,8 @@ func runToolBlock(ctx context.Context, reader *bufio.Reader, sess *harnessSessio
 	for i, call := range reply.ToolCalls {
 		results[i] = runTool(ctx, reader, call.Name, call.Arguments)
 	}
+	// The screen has shown them in full; the model gets them cut to fit.
+	results = limitToolResults(sess, reply.ToolCalls, results)
 
 	block := make([]harnessSession.Message, 0, 1+len(reply.ToolCalls))
 	block = append(block, reply)
@@ -533,6 +549,9 @@ func providerError(resp *http.Response) error {
 	if detail == "" {
 		return fmt.Errorf("provider returned HTTP %d", resp.StatusCode)
 	}
+	if isContextLengthError(resp.StatusCode, detail) {
+		return fmt.Errorf("%w: provider returned HTTP %d: %s", ErrContextLength, resp.StatusCode, detail)
+	}
 	return fmt.Errorf("provider returned HTTP %d: %s", resp.StatusCode, detail)
 }
 
@@ -547,41 +566,4 @@ func errorDetail(body []byte) string {
 		return msg
 	}
 	return strings.TrimSpace(env.Error.Metadata.RemedyHint)
-}
-
-// midRunCompact compacts the session between two requests of one run when the
-// last request filled most of the context window; the next request is then
-// cut from the compacted session.
-//
-// It is only called after a response that keeps the run going, so every
-// message gets at least one request however full the window is. It tries once
-// per run: a run does not change the number of user messages, so a second try
-// could compact at most one more message, for another summary request.
-func midRunCompact(sess *harnessSession.Session, compact CompactFunc, tried *bool) {
-	if compact == nil || *tried {
-		return
-	}
-
-	needed, err := isAutoCompactionNeededLooperOnly(sess)
-	if err != nil || !needed {
-		return
-	}
-
-	*tried = true
-	compact()
-}
-
-func isAutoCompactionNeededLooperOnly(sess *harnessSession.Session) (bool, error) {
-	ctxLimit := sess.ContextLimit
-	currTokenCost := sess.LastPromptTokens
-
-	if ctxLimit <= 0 {
-		return false, fmt.Errorf("invalid context limit: %d", ctxLimit)
-	}
-
-	if currTokenCost >= ctxLimit-ctxLimit/4 {
-		return true, nil
-	}
-
-	return false, nil
 }

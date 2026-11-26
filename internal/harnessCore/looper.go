@@ -17,11 +17,10 @@ import (
 // ErrInterrupted is returned by AgentLoop when the user stopped the run.
 var ErrInterrupted = fmt.Errorf("run interrupted by user: %w", context.Canceled)
 
-// CompactFunc compacts the session in the middle of a run. The loop's next
-// request is cut from the compacted session, so it needs nothing back.
-// Compaction lives in the cli package, so the caller supplies it; nil turns
+// CompactFunc compacts the session mid-run and reports whether it compacted
+// anything. It lives in the cli package, so the caller supplies it; nil turns
 // mid-run compaction off.
-type CompactFunc func()
+type CompactFunc func() bool
 
 // AgentLoop runs one user message against the session's history.
 func AgentLoop(ctx context.Context, sess *harnessSession.Session, agentConfig dataTypes.AgentConfig, userMessage string, reader *bufio.Reader, compact CompactFunc) (string, error) {
@@ -60,7 +59,7 @@ func AgentLoop(ctx context.Context, sess *harnessSession.Session, agentConfig da
 		log.Printf("session %s: system prompt changed — system prompt refreshed", sess.UID)
 	}
 
-	sess.AppendUser(userMessage)
+	sess.AppendUser(limitUserMessage(sess, userMessage))
 
 	var (
 		result string

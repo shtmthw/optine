@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,7 +79,6 @@ func WriteFilePolicy(arguments map[string]any, reader *bufio.Reader) (realPath, 
 	if err != nil {
 		return "", "", err
 	}
-	log.Println("write file path: ", realPath)
 
 	if fi, lerr := os.Lstat(realPath); lerr == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
@@ -115,8 +113,6 @@ func WriteFilePolicy(arguments map[string]any, reader *bufio.Reader) (realPath, 
 	if approvedDirs[realDir] {
 		return realPath, content, nil
 	}
-
-	log.Println("write dir path: ", realDir)
 
 	answer, err := AskFunc(
 		"write_file",

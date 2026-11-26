@@ -2,12 +2,18 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/mattthew/optine/internal/harnessCore"
+	"github.com/mattthew/optine/internal/harnessPermissions"
 	"github.com/mattthew/optine/internal/harnessSession"
 )
 
@@ -135,8 +141,7 @@ func TestCompactSessionLeavesCompactionsOnFailure(t *testing.T) {
 	}
 }
 
-// countingSummarize answers every summary request with SUMMARY-n, n counting
-// the requests from 1, and records each request's prompt.
+// countingSummarize replies SUMMARY-n to request n and records the prompts.
 func countingSummarize(t *testing.T) *[]string {
 	t.Helper()
 
@@ -151,8 +156,7 @@ func countingSummarize(t *testing.T) *[]string {
 	return prompts
 }
 
-// startTurn appends user turn n and its first tool call and result, the way
-// a session looks when the loop compacts in the middle of that turn's run.
+// startTurn appends turn n with one tool call and result, as mid-run.
 func startTurn(sess *harnessSession.Session, n int) {
 	sess.AppendUser(fmt.Sprint("question-", n))
 	sess.Messages = append(sess.Messages,
@@ -161,19 +165,15 @@ func startTurn(sess *harnessSession.Session, n int) {
 	)
 }
 
-// finishTurn appends the final answer of turn n.
 func finishTurn(sess *harnessSession.Session, n int) {
 	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: fmt.Sprint("answer-", n)})
 }
 
-// userLine is how user turn n appears in a compaction prompt; the newlines
-// keep question-1 from matching question-10.
+// userLine is turn n in a prompt; the newlines keep 1 from matching 10.
 func userLine(n int) string {
 	return fmt.Sprintf("[user]\nquestion-%d\n", n)
 }
 
-// mustCompact compacts sess and fails unless the new compaction covers
-// messages 1 through want.
 func mustCompact(t *testing.T, sess *harnessSession.Session, want int) {
 	t.Helper()
 
@@ -185,8 +185,6 @@ func mustCompact(t *testing.T, sess *harnessSession.Session, want int) {
 	}
 }
 
-// compactionCutoff takes the oldest 80%, moves at least one message past the
-// latest compaction, and never reaches the newest message.
 func TestCompactionCutoff(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
@@ -236,8 +234,6 @@ func TestCompactionCutoff(t *testing.T) {
 	}
 }
 
-// With nothing compacted yet, a compaction covers exactly the oldest 80%, as
-// it did before compactions had to move past the latest one.
 func TestCompactSessionFirstCompactionIsThe80Percent(t *testing.T) {
 	prompts := countingSummarize(t)
 
@@ -248,7 +244,7 @@ func TestCompactSessionFirstCompactionIsThe80Percent(t *testing.T) {
 
 		err := CompactSession(sess, "Ollama", "m", context.Background())
 		if n == 1 {
-			if err == nil || !strings.Contains(err.Error(), "one or none") {
+			if !errors.Is(err, ErrNothingToCompact) {
 				t.Fatalf("one message: err = %v", err)
 			}
 			if len(*prompts) != requests {
@@ -265,10 +261,8 @@ func TestCompactSessionFirstCompactionIsThe80Percent(t *testing.T) {
 	}
 }
 
-// The case that used to be refused: compacted before message 6 (1-4), then
-// mid-run in message 6, where the 80% of six is still 4. It now covers
-// message 5 too, summarized from the first summary plus message 5 alone,
-// and the model carries on from message 6.
+// Compacted through 4 before message 6, the 80% of six is still 4; the
+// mid-run compaction now covers message 5.
 func TestCompactSessionMovesPastAStalled80Percent(t *testing.T) {
 	prompts := countingSummarize(t)
 
@@ -311,8 +305,7 @@ func TestCompactSessionMovesPastAStalled80Percent(t *testing.T) {
 		t.Fatalf("system prompt does not end with the latest summary:\n%s", sess.ModelSystemPrompt())
 	}
 
-	// Message 6 is the newest, so a second try in the same run has nothing
-	// left to compact.
+	// Message 6 is the newest, so nothing is left for a second try.
 	if err := CompactSession(sess, "Ollama", "m", context.Background()); err == nil || !strings.Contains(err.Error(), "nothing new to compact") {
 		t.Fatalf("second try in message 6's run: err = %v", err)
 	}
@@ -321,11 +314,9 @@ func TestCompactSessionMovesPastAStalled80Percent(t *testing.T) {
 	}
 }
 
-// compactAndCheck compacts sess the way selection.go does at one point of a
-// run, labelled when, and checks the result against the history: refused
-// only when every message but the newest is already compacted, and otherwise
-// a new compaction past the latest, at least the oldest 80%, short of the
-// newest message, summarized from exactly the messages it adds.
+// compactAndCheck compacts as selection.go would and checks the result: refused
+// only when nothing older than the newest message is left, otherwise past the
+// latest cutoff and built from exactly the messages it adds.
 func compactAndCheck(t *testing.T, sess *harnessSession.Session, prompts *[]string, when string) {
 	t.Helper()
 
@@ -379,9 +370,8 @@ func compactAndCheck(t *testing.T, sess *harnessSession.Session, prompts *[]stri
 	}
 }
 
-// However often the window fills, before a message (on the history without
-// it, as selection.go runs it) or mid-run (with it), a compaction is refused
-// only when every message but the newest is already compacted.
+// Before a message or mid-run, however often the window fills, compaction is
+// refused only when nothing older than the newest message is left.
 func TestCompactSessionAlwaysProgressesUnderPressure(t *testing.T) {
 	always := func(int) bool { return true }
 	never := func(int) bool { return false }
@@ -389,8 +379,7 @@ func TestCompactSessionAlwaysProgressesUnderPressure(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		pre, mid func(run int) bool
-		// finalThrough and compactions are the end state after 40 messages;
-		// 0 skips the check.
+		// End state after 40 messages; 0 skips the check.
 		finalThrough, compactions int
 	}{
 		{"before and mid-run every message", always, always, 39, 39},
@@ -427,8 +416,6 @@ func TestCompactSessionAlwaysProgressesUnderPressure(t *testing.T) {
 	}
 }
 
-// Compactions that moved one past a stalled 80% are dropped cleanly by a
-// rewind, and compacting carries on from the one left.
 func TestCompactSessionProgressSurvivesRewind(t *testing.T) {
 	prompts := countingSummarize(t)
 
@@ -456,8 +443,7 @@ func TestCompactSessionProgressSurvivesRewind(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// #2 already covers message 5, now the newest; nor can the new message
-	// 6 be compacted mid-run, being the newest in turn.
+	// #2 covers message 5, now the newest; the new message 6 is newest in turn.
 	if err := CompactSession(sess, "Ollama", "m", context.Background()); err == nil || !strings.Contains(err.Error(), "nothing new to compact") {
 		t.Fatalf("before the new message 6: err = %v", err)
 	}
@@ -482,9 +468,6 @@ func TestCompactSessionProgressSurvivesRewind(t *testing.T) {
 	}
 }
 
-// A session whose latest compaction already covers every message, or claims
-// more messages than the history holds, is refused without a summary request
-// rather than compacted again.
 func TestCompactSessionRefusesWithNothingOlderThanTheNewest(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -509,5 +492,569 @@ func TestCompactSessionRefusesWithNothingOlderThanTheNewest(t *testing.T) {
 				t.Fatal("a refused compaction sent a request or changed the compactions")
 			}
 		})
+	}
+}
+
+// windowSummarize is a provider with a window of window tokens: it rejects a
+// request leaving under a quarter for the reply and answers SUMMARY-n.
+func windowSummarize(t *testing.T, window int) *[]string {
+	t.Helper()
+
+	return windowSummarizeReplying(t, window, func(n int) string { return fmt.Sprint("SUMMARY-", n) })
+}
+
+func windowSummarizeReplying(t *testing.T, window int, reply func(n int) string) *[]string {
+	t.Helper()
+
+	prompts := new([]string)
+	old := summarize
+	summarize = func(_ context.Context, _, _, system, prompt string) (string, error) {
+		*prompts = append(*prompts, prompt)
+		if tokens := (len(system) + len(prompt)) / compactionCharsPerToken; tokens > window-window/4 {
+			return "", fmt.Errorf("context length exceeded: a %d-token request leaves no room for a reply in %d", tokens, window)
+		}
+		return reply(len(*prompts)), nil
+	}
+	t.Cleanup(func() { summarize = old })
+
+	return prompts
+}
+
+// A part's over-long summary is cut down before the next part's request.
+func TestCompactSessionCutsALongSummaryBetweenRequests(t *testing.T) {
+	const window = 4096
+	long := func(n int) string {
+		return fmt.Sprintf("rolling-start-%d %s rolling-end-%d", n, strings.Repeat("r", 20_000), n)
+	}
+	prompts := windowSummarizeReplying(t, window, long)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: window}
+	for n := 1; n <= 30; n++ {
+		sess.AppendUser(fmt.Sprint("question-", n))
+		sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: strings.Repeat("a", 1500)})
+	}
+
+	mustCompact(t, sess, 24)
+
+	// The parts, then a shortening request whose reply is no shorter.
+	parts := len(*prompts) - 1
+	if parts < 3 || strings.Contains((*prompts)[parts], transcriptHeading) {
+		t.Fatalf("summary requests = %d, want several parts and a shortening request", len(*prompts))
+	}
+	for i, prompt := range (*prompts)[1:parts] {
+		if !strings.Contains(prompt, previousSummaryHeading+fmt.Sprintf("rolling-start-%d", i+1)) ||
+			!strings.Contains(prompt, fmt.Sprintf("rolling-end-%d", i+1)) ||
+			!strings.Contains(prompt, "bytes cut here for the summary request") {
+			t.Fatalf("request %d does not carry request %d's summary cut down", i+2, i+1)
+		}
+	}
+	if latest, _ := sess.LatestCompaction(); latest.Summary != long(parts) {
+		t.Fatal("the compaction does not keep the last part's summary whole")
+	}
+}
+
+func TestCompactionBudgetFor(t *testing.T) {
+	fixedBytes := len(compactionSystemPrompt) + len(previousSummaryHeading) + len(transcriptHeading) + len(compactionInstructions) + len(summaryLengthLine) + 16
+
+	for _, window := range []int{1500, 2048, 4096, harnessSession.DefaultContextLimit, 32_768, 131_072, 1_000_000} {
+		b, err := compactionBudgetFor(window)
+		if err != nil {
+			t.Fatalf("window %d: %v", window, err)
+		}
+
+		if b.summary+b.entry != b.input || b.input < minCompactionInput || b.entry <= 0 || b.summary <= 0 {
+			t.Fatalf("window %d: budget %+v does not split its input", window, b)
+		}
+		if requestTokens := (fixedBytes+b.input)/compactionCharsPerToken + 1; requestTokens+min(window/4, 8192)+window/10 > window {
+			t.Fatalf("window %d: the largest request (%d tokens) leaves too little room for the reply", window, requestTokens)
+		}
+		if b.words <= 0 || b.words > 1500 {
+			t.Fatalf("window %d: asks for %d words", window, b.words)
+		}
+	}
+
+	if _, err := compactionBudgetFor(1000); err == nil || !strings.Contains(err.Error(), "too small") {
+		t.Fatalf("a 1000-token window: err = %v", err)
+	}
+
+	def, _ := compactionBudgetFor(harnessSession.DefaultContextLimit)
+	if unset, err := compactionBudgetFor(0); err != nil || unset != def {
+		t.Fatalf("an unset context limit: budget %+v err %v, want the default window's %+v", unset, err, def)
+	}
+}
+
+func TestClip(t *testing.T) {
+	if got := clip("short", 10); got != "short" {
+		t.Fatalf("clip of a short text = %q", got)
+	}
+	if got := clip("exactly", 7); got != "exactly" {
+		t.Fatalf("clip at the exact length = %q", got)
+	}
+
+	long := "START" + strings.Repeat("m", 10_000) + "END"
+	got := clip(long, 500)
+	if len(got) > 500 || !strings.HasPrefix(got, "START") || !strings.HasSuffix(got, "END") {
+		t.Fatalf("clip of a long text: %d bytes, %q...%q", len(got), got[:10], got[len(got)-10:])
+	}
+	if !strings.Contains(got, fmt.Sprintf("of %d bytes cut here", len(long))) {
+		t.Fatalf("clip has no note saying what was cut:\n%s", got)
+	}
+
+	// Multi-byte text at every limit, including ones too small for the note.
+	text := strings.Repeat("日本語のテキスト é ✓ ", 200)
+	for limit := 0; limit <= 600; limit++ {
+		got := clip(text, limit)
+		if len(got) > limit {
+			t.Fatalf("limit %d: %d bytes", limit, len(got))
+		}
+		if !utf8.ValidString(got) {
+			t.Fatalf("limit %d: cut a character in half: %q", limit, got)
+		}
+		if !strings.HasPrefix(text, got[:strings.Index(got+"\n[...", "\n[...")]) {
+			t.Fatalf("limit %d: the kept start is not the text's start", limit)
+		}
+	}
+}
+
+// A message bigger than the window, which used to block every compaction,
+// now compacts; only the summary request is cut down, not the history.
+func TestCompactSessionCompactsAMessageBiggerThanTheWindow(t *testing.T) {
+	const window = harnessSession.DefaultContextLimit
+	prompts := windowSummarize(t, window)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: window}
+
+	// 60 KB pasted, then three bash outputs at bash's own 64 KB limit.
+	sess.AppendUser("question-1 " + strings.Repeat("p", 60_000))
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprint("big_", i)
+		sess.Messages = append(sess.Messages,
+			harnessSession.Message{Role: "assistant", ToolCalls: []harnessSession.ToolCall{{ID: id, Name: "bash", Arguments: map[string]any{"command": "cat big.log"}}}},
+			harnessSession.Message{Role: "tool", ToolCallID: id, Content: fmt.Sprintf("log-start-%d %s log-end-%d", i, strings.Repeat("o", 64*1024), i)},
+		)
+	}
+	finishTurn(sess, 1)
+	addTurns(sess, 2, 5)
+
+	before := len(sess.Messages[2].Content)
+
+	mustCompact(t, sess, 4)
+
+	all := strings.Join(*prompts, "\n")
+	for _, want := range []string{"[user]\nquestion-1 ppp", "log-start-1", "log-end-1", "log-start-3", "log-end-3", "bytes cut here for the summary request", userLine(4)} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("summary requests are missing %q", want)
+		}
+	}
+	if strings.Contains(all, userLine(5)) {
+		t.Fatal("message 5, the newest, went into a summary request")
+	}
+	if len(sess.Messages[2].Content) != before || sess.Messages[0].Content != "question-1 "+strings.Repeat("p", 60_000) {
+		t.Fatal("compaction changed the saved history")
+	}
+	if msgs := sess.ModelMessages(); len(msgs) == 0 || msgs[0].Content != "question-5" {
+		t.Fatalf("model messages do not start at message 5: %+v", msgs)
+	}
+}
+
+func TestCompactSessionClipsToolOutputAndArguments(t *testing.T) {
+	prompts := countingSummarize(t)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys"}
+	sess.AppendUser("question-1")
+	sess.Messages = append(sess.Messages,
+		harnessSession.Message{Role: "assistant", ToolCalls: []harnessSession.ToolCall{{ID: "w", Name: "write_file", Arguments: map[string]any{"path": "big.go", "content": strings.Repeat("c", 50_000)}}}},
+		harnessSession.Message{Role: "tool", ToolCallID: "w", Content: "wrote big.go"},
+		harnessSession.Message{Role: "assistant", ToolCalls: []harnessSession.ToolCall{{ID: "r", Name: "read_file", Arguments: map[string]any{"path": "big.go"}}}},
+		harnessSession.Message{Role: "tool", ToolCallID: "r", Content: "file-start " + strings.Repeat("c", 50_000) + " file-end"},
+	)
+	finishTurn(sess, 1)
+	addTurns(sess, 2, 2)
+
+	mustCompact(t, sess, 1)
+
+	prompt := (*prompts)[0]
+	writeLine := prompt[strings.Index(prompt, "(tool call) write_file "):]
+	writeLine = writeLine[:strings.Index(writeLine, "\n[tool result]")]
+	if len(writeLine) > len("(tool call) write_file ")+maxTranscriptToolArgs+2 || !strings.Contains(writeLine, `"content":"ccc`) {
+		t.Fatalf("write_file arguments not cut to %d bytes: %d bytes", maxTranscriptToolArgs, len(writeLine))
+	}
+
+	readResult := prompt[strings.Index(prompt, "[tool result]\nfile-start"):]
+	readResult = readResult[:strings.Index(readResult, "\n\n[assistant]")]
+	if len(readResult) > len("[tool result]\n")+maxTranscriptToolResult || !strings.HasSuffix(readResult, "file-end") {
+		t.Fatalf("read_file result not cut to %d bytes keeping its end: %d bytes", maxTranscriptToolResult, len(readResult))
+	}
+
+	for _, short := range []string{"[tool result]\nwrote big.go\n", `(tool call) read_file {"path":"big.go"}` + "\n"} {
+		if !strings.Contains(prompt, short) {
+			t.Fatalf("short tool text %q was not kept as it is:\n%s", short, prompt)
+		}
+	}
+}
+
+// A long transcript is split across requests: each message goes into exactly
+// one, in order, and every request fits.
+func TestCompactSessionSplitsALongHistoryAcrossRequests(t *testing.T) {
+	const window = 4096
+	prompts := windowSummarize(t, window)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: window}
+	addTurns(sess, 1, 5)
+	sess.AddCompaction("EARLIER-SUMMARY", 4)
+	for n := 6; n <= 60; n++ {
+		sess.AppendUser(fmt.Sprint("question-", n))
+		sess.Messages = append(sess.Messages,
+			harnessSession.Message{Role: "assistant", ToolCalls: []harnessSession.ToolCall{{ID: fmt.Sprint("call_", n), Name: "bash", Arguments: map[string]any{"command": "make test"}}}},
+			harnessSession.Message{Role: "tool", ToolCallID: fmt.Sprint("call_", n), Content: strings.Repeat("t", 1500)},
+		)
+		finishTurn(sess, n)
+	}
+
+	// The 80% of 60 messages is 48.
+	mustCompact(t, sess, 48)
+
+	if len(*prompts) < 5 {
+		t.Fatalf("summary requests = %d, want the 43 messages split across several", len(*prompts))
+	}
+
+	budget, _ := compactionBudgetFor(window)
+	lengthLine := fmt.Sprintf(summaryLengthLine, budget.words)
+
+	last := 0
+	for n := 5; n <= 48; n++ {
+		in := -1
+		for i, prompt := range *prompts {
+			if strings.Contains(prompt, userLine(n)) {
+				if in >= 0 {
+					t.Fatalf("message %d went into requests %d and %d", n, in+1, i+1)
+				}
+				in = i
+			}
+		}
+		if in < 0 {
+			t.Fatalf("message %d went into no request", n)
+		}
+		if in < last {
+			t.Fatalf("message %d went into request %d, before message %d's request %d", n, in+1, n-1, last+1)
+		}
+		last = in
+	}
+
+	for i, prompt := range *prompts {
+		previous := "EARLIER-SUMMARY"
+		if i > 0 {
+			previous = fmt.Sprint("SUMMARY-", i)
+		}
+		if !strings.Contains(prompt, previousSummaryHeading+previous+"\n\n") {
+			t.Fatalf("request %d does not start from %s:\n%s", i+1, previous, prompt)
+		}
+		if !strings.HasSuffix(prompt, lengthLine) {
+			t.Fatalf("request %d does not end with the length line", i+1)
+		}
+		for _, outside := range []int{4, 49} {
+			if strings.Contains(prompt, userLine(outside)) {
+				t.Fatalf("request %d has message %d, outside 5-48", i+1, outside)
+			}
+		}
+	}
+
+	latest, _ := sess.LatestCompaction()
+	if want := fmt.Sprint("SUMMARY-", len(*prompts)); latest.Summary != want || latest.Number != 2 {
+		t.Fatalf("compaction = #%d %q, want #2 with the last request's summary %q", latest.Number, latest.Summary, want)
+	}
+}
+
+func TestCompactSessionCutsAnOversizedPreviousSummary(t *testing.T) {
+	const window = harnessSession.DefaultContextLimit
+	prompts := windowSummarize(t, window)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: window}
+	addTurns(sess, 1, 5)
+	sess.AddCompaction("summary-start "+strings.Repeat("s", 50_000)+" summary-end", 4)
+	addTurns(sess, 6, 10)
+
+	mustCompact(t, sess, 8)
+
+	first := (*prompts)[0]
+	for _, want := range []string{previousSummaryHeading + "summary-start", "summary-end", "bytes cut here for the summary request", userLine(5), userLine(8)} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("first request is missing %q", want)
+		}
+	}
+}
+
+func TestCompactSessionSplitFailureRecordsNothing(t *testing.T) {
+	longSession := func() *harnessSession.Session {
+		sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: 4096}
+		for n := 1; n <= 30; n++ {
+			addTurn := func() {
+				sess.AppendUser(fmt.Sprint("question-", n))
+				sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: strings.Repeat("a", 1500)})
+			}
+			addTurn()
+		}
+		return sess
+	}
+
+	t.Run("a request fails", func(t *testing.T) {
+		calls := 0
+		old := summarize
+		summarize = func(context.Context, string, string, string, string) (string, error) {
+			calls++
+			if calls == 2 {
+				return "", errors.New("provider down")
+			}
+			return fmt.Sprint("SUMMARY-", calls), nil
+		}
+		t.Cleanup(func() { summarize = old })
+
+		sess := longSession()
+		if err := CompactSession(sess, "Ollama", "m", context.Background()); err == nil || !strings.Contains(err.Error(), "provider down") {
+			t.Fatalf("err = %v", err)
+		}
+		if calls != 2 || len(sess.Compactions) != 0 {
+			t.Fatalf("calls = %d, compactions = %+v; want 2 and none", calls, sess.Compactions)
+		}
+	})
+
+	t.Run("cancelled between requests", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		calls := 0
+		old := summarize
+		summarize = func(ctx context.Context, _, _, _, _ string) (string, error) {
+			calls++
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			cancel() // Esc while the first request runs
+			return "SUMMARY-1", nil
+		}
+		t.Cleanup(func() { summarize = old })
+
+		sess := longSession()
+		if err := CompactSession(sess, "Ollama", "m", ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if calls != 2 || len(sess.Compactions) != 0 {
+			t.Fatalf("calls = %d, compactions = %+v; want 2 and none", calls, sess.Compactions)
+		}
+	})
+}
+
+func TestCompactSessionRefusesATooSmallWindow(t *testing.T) {
+	prompts := countingSummarize(t)
+
+	sess := &harnessSession.Session{ContextLimit: 1000}
+	addTurns(sess, 1, 5)
+
+	if err := CompactSession(sess, "Ollama", "m", context.Background()); err == nil || !strings.Contains(err.Error(), "too small") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(*prompts) != 0 || len(sess.Compactions) != 0 {
+		t.Fatal("a refused compaction sent a request or recorded a compaction")
+	}
+}
+
+func TestCompactSessionRescalesTheMeasuredSize(t *testing.T) {
+	countingSummarize(t)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: harnessSession.DefaultContextLimit}
+	for n := 1; n <= 10; n++ {
+		sess.AppendUser(fmt.Sprint("question-", n))
+		sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: strings.Repeat("a", 3000)})
+	}
+	sess.RecordPromptTokens(8000)
+	if full, _ := sess.NearlyFull(); !full {
+		t.Fatal("setup: not nearly full")
+	}
+
+	just := false
+	if err := compactSession(sess, "Ollama", "m", context.Background(), &just); err != nil {
+		t.Fatal(err)
+	}
+
+	if sess.LastPromptTokens == 0 || sess.LastPromptTokens != sess.EstimatePromptTokens() || sess.LastPromptTokens >= 8000 {
+		t.Fatalf("LastPromptTokens = %d after compacting, estimate %d; want the smaller history at the measured ratio", sess.LastPromptTokens, sess.EstimatePromptTokens())
+	}
+	if full, _ := sess.NearlyFull(); full {
+		t.Fatalf("still nearly full after compacting 8 of 10 turns: %d", sess.LastPromptTokens)
+	}
+}
+
+// scriptedSummarize answers request n with replies[n-1], a string or an error.
+func scriptedSummarize(t *testing.T, replies ...any) *[]string {
+	t.Helper()
+
+	prompts := new([]string)
+	old := summarize
+	summarize = func(_ context.Context, _, _, _, prompt string) (string, error) {
+		*prompts = append(*prompts, prompt)
+		if len(*prompts) > len(replies) {
+			return "", errors.New("unexpected summary request")
+		}
+		if err, ok := replies[len(*prompts)-1].(error); ok {
+			return "", err
+		}
+		return replies[len(*prompts)-1].(string), nil
+	}
+	t.Cleanup(func() { summarize = old })
+
+	return prompts
+}
+
+func TestCompactSessionRetriesACutOffSummaryAtHalfLength(t *testing.T) {
+	prompts := scriptedSummarize(t, harnessCore.ErrSummaryCutOff, "SHORTER")
+
+	sess := &harnessSession.Session{}
+	addTurns(sess, 1, 5)
+	mustCompact(t, sess, 4)
+
+	budget, _ := compactionBudgetFor(0)
+	if len(*prompts) != 2 || !strings.HasSuffix((*prompts)[0], fmt.Sprintf(summaryLengthLine, budget.words)) || !strings.HasSuffix((*prompts)[1], fmt.Sprintf(summaryLengthLine, budget.words/2)) {
+		t.Fatalf("requests = %d, want the second asking for %d words instead of %d", len(*prompts), budget.words/2, budget.words)
+	}
+	if sess.Compactions[0].Summary != "SHORTER" {
+		t.Fatalf("summary = %q", sess.Compactions[0].Summary)
+	}
+}
+
+func TestCompactSessionFailsOnASummaryCutOffTwice(t *testing.T) {
+	scriptedSummarize(t, harnessCore.ErrSummaryCutOff, harnessCore.ErrSummaryCutOff)
+
+	sess := &harnessSession.Session{}
+	addTurns(sess, 1, 5)
+
+	if err := CompactSession(sess, "Ollama", "m", context.Background()); !errors.Is(err, harnessCore.ErrSummaryCutOff) {
+		t.Fatalf("err = %v, want ErrSummaryCutOff", err)
+	}
+	if len(sess.Compactions) != 0 {
+		t.Fatal("a cut-off summary was saved")
+	}
+}
+
+// The original is kept if shortening fails or comes back no shorter.
+func TestCompactSessionShortensALongSummary(t *testing.T) {
+	budget, _ := compactionBudgetFor(0)
+	long := "LONG " + strings.Repeat("s", budget.longest)
+
+	for _, tc := range []struct {
+		name    string
+		shorten any
+		want    string
+	}{
+		{"shortened", "SHORT", "SHORT"},
+		{"shortening fails", errors.New("provider down"), long},
+		{"comes back no shorter", long + " more", long},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prompts := scriptedSummarize(t, long, tc.shorten)
+
+			sess := &harnessSession.Session{}
+			addTurns(sess, 1, 5)
+			mustCompact(t, sess, 4)
+
+			if len(*prompts) != 2 || !strings.Contains((*prompts)[1], fmt.Sprintf("under about %d words", budget.words)) || !strings.Contains((*prompts)[1], "LONG ") {
+				t.Fatalf("no shortening request with the summary in it: %d requests", len(*prompts))
+			}
+			if got := sess.Compactions[0].Summary; got != tc.want {
+				t.Fatalf("saved %d bytes, want %d", len(got), len(tc.want))
+			}
+		})
+	}
+
+	prompts := scriptedSummarize(t, "fits")
+	sess := &harnessSession.Session{}
+	addTurns(sess, 1, 5)
+	mustCompact(t, sess, 4)
+	if len(*prompts) != 1 {
+		t.Fatal("a summary that fits was sent to be shortened")
+	}
+}
+
+func TestTranscriptEntryReadsEnvelopeReplies(t *testing.T) {
+	call, _ := json.Marshal(map[string]any{"type": "tool_call", "tool": "write_file", "arguments": map[string]any{"path": "big.go", "content": strings.Repeat("c", 50_000)}})
+	entry := transcriptEntry(harnessSession.EnvelopeReply(string(call)), 10_000)
+	if !strings.HasPrefix(entry, "[assistant]\n(tool call) write_file {") || len(entry) > len("[assistant]\n(tool call) write_file ")+maxTranscriptToolArgs+4 {
+		t.Fatalf("envelope tool call entry is %d bytes:\n%.200s", len(entry), entry)
+	}
+
+	answer := transcriptEntry(harnessSession.EnvelopeReply(`{"type":"final_answer","content":"All done."}`), 10_000)
+	if answer != "[assistant]\nAll done.\n\n" {
+		t.Fatalf("envelope final answer entry = %q", answer)
+	}
+
+	broken := transcriptEntry(harnessSession.EnvelopeReply(`not json`), 10_000)
+	if broken != "[assistant]\nnot json\n\n" {
+		t.Fatalf("an unparsable envelope reply = %q, want it as it is", broken)
+	}
+}
+
+func TestCompactSessionRefusalsAreErrNothingToCompact(t *testing.T) {
+	prompts := countingSummarize(t)
+
+	one := &harnessSession.Session{}
+	addTurns(one, 1, 1)
+	compacted := &harnessSession.Session{}
+	addTurns(compacted, 1, 5)
+	compacted.AddCompaction("S", 4)
+
+	for name, sess := range map[string]*harnessSession.Session{"one message": one, "nothing new": compacted} {
+		if err := CompactSession(sess, "Ollama", "m", context.Background()); !errors.Is(err, ErrNothingToCompact) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	if len(*prompts) != 0 {
+		t.Fatal("a refusal sent a request")
+	}
+}
+
+func captureLog(t *testing.T) *strings.Builder {
+	t.Helper()
+
+	out := new(strings.Builder)
+	log.SetOutput(out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	return out
+}
+
+func TestCompactSessionSaveFailureStillCounts(t *testing.T) {
+	countingSummarize(t)
+	logged := captureLog(t)
+
+	old := harnessPermissions.AuthPath
+	harnessPermissions.AuthPath = "" // the save fails
+	t.Cleanup(func() { harnessPermissions.AuthPath = old })
+
+	sess := &harnessSession.Session{RunCount: 1}
+	addTurns(sess, 1, 5)
+	just := false
+
+	if err := compactSession(sess, "Ollama", "m", context.Background(), &just); err != nil {
+		t.Fatalf("err = %v, want success", err)
+	}
+	if len(sess.Compactions) != 1 || !just || !strings.Contains(logged.String(), "Session compacted, but it could not be saved") {
+		t.Fatalf("compactions=%d just=%v log=%q", len(sess.Compactions), just, logged.String())
+	}
+}
+
+// A normal refusal is not logged.
+func TestLogAutoCompactionError(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: messages 1-4 are already compacted", ErrNothingToCompact), ""},
+		{fmt.Errorf("summary request: %w", context.Canceled), "Compaction cancelled."},
+		{errors.New("provider down"), "Compaction failed: provider down"},
+	} {
+		logged := captureLog(t)
+		logAutoCompactionError(tc.err)
+		if got := logged.String(); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Fatalf("%v: logged %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }

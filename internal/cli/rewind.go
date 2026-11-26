@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mattthew/optine/internal/harnessCore"
 	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/mattthew/optine/internal/harnessSnapshotter"
 	"github.com/mattthew/optine/internal/tui"
@@ -55,7 +56,8 @@ func openRewind(sess *harnessSession.Session, pending int) (int, tui.AgentResult
 	messages := tui.TranscriptMessages(sess.TranscriptBefore(turn.Index))
 	messages = append(messages, tui.CommandMessage("/rewind", lines...))
 
-	return turn.Number, tui.AgentResult{Messages: messages, Input: turn.Content}
+	// A message stored cut down comes back in full.
+	return turn.Number, tui.AgentResult{Messages: messages, Input: harnessCore.FullUserMessage(turn.Content)}
 }
 
 // droppedCompactions says which compactions a rewind to message number drops
@@ -96,6 +98,10 @@ func applyRewind(sess *harnessSession.Session, configDir string, pending int) er
 
 	if err := harnessSession.Commit(sess); err != nil {
 		log.Printf("session %s: could not save the rewound history: %v", sess.UID, err)
+	}
+
+	if err := harnessCore.ForgetSavedToolOutputFrom(sess.UID, pending); err != nil {
+		log.Printf("session %s: could not remove the saved tool output of the rewound messages: %v", sess.UID, err)
 	}
 
 	if len(restored) > 0 {

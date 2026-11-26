@@ -104,6 +104,9 @@ type Session struct {
 	RunCount          int
 	TotalUserMessages int
 	LastPromptTokens  int
+	// lastPromptChars is the history size LastPromptTokens is for, so it can
+	// be scaled to messages appended since. Not saved.
+	lastPromptChars int
 
 	// Effort is the /effort level, saved with the session. EffortSupport is
 	// what the active model accepts; it is worked out per model and never
@@ -198,11 +201,12 @@ func (s *Session) AppendNote(content string) {
 	s.Messages = append(s.Messages, Message{Role: "user", Kind: KindNote, Content: content})
 }
 
-// RecordPromptTokens stores the provider's measured prompt size. Zero keeps
-// the last known value.
+// RecordPromptTokens stores the provider's measured prompt size and the
+// history size it was measured on. Zero keeps the last known values.
 func (s *Session) RecordPromptTokens(n int) {
 	if n > 0 {
 		s.LastPromptTokens = n
+		s.lastPromptChars = s.promptChars()
 	}
 }
 

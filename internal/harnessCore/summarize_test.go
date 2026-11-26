@@ -103,3 +103,44 @@ func TestSummarizeRejectsEmptyAndUnknown(t *testing.T) {
 		t.Fatalf("unknown provider error = %v", err)
 	}
 }
+
+func TestSummarizeReportsACutOffReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, provider, reply string
+		urlVar                *string
+		cut                   bool
+	}{
+		{"vLLM cut off", "vLLM", `{"choices":[{"message":{"content":"Goal: X. Next: 1. fin"},"finish_reason":"length"}]}`, &vLLMChatURL, true},
+		{"vLLM complete", "vLLM", `{"choices":[{"message":{"content":"Goal: X."},"finish_reason":"stop"}]}`, &vLLMChatURL, false},
+		{"Ollama cut off", "Ollama", `{"message":{"content":"Goal: X. Next: 1. fin"},"done_reason":"length"}`, &ollamaChatURL, true},
+		{"Ollama complete", "Ollama", `{"message":{"content":"Goal: X."},"done_reason":"stop"}`, &ollamaChatURL, false},
+	} {
+		summaryServer(t, tc.urlVar, tc.reply)
+		got, err := Summarize(context.Background(), tc.provider, "m", "SYS", "PROMPT")
+		if cut := errors.Is(err, ErrSummaryCutOff); cut != tc.cut || (!tc.cut && (err != nil || got != "Goal: X.")) {
+			t.Fatalf("%s: got %q, err %v", tc.name, got, err)
+		}
+	}
+}
+
+func TestSummarizeStripsThinking(t *testing.T) {
+	for _, tc := range []struct{ content, want string }{
+		{"<think>\nplanning...\n</think>\n\nGoal: X.", "Goal: X."},
+		{"Goal: X. The tag <think> is mentioned later.", "Goal: X. The tag <think> is mentioned later."},
+		{"<think>reasoning that never ends", ""},
+	} {
+		reply, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": tc.content}, "finish_reason": "stop"}}})
+		summaryServer(t, &vLLMChatURL, string(reply))
+
+		got, err := Summarize(context.Background(), "vLLM", "m", "SYS", "PROMPT")
+		if tc.want == "" {
+			if !errors.Is(err, ErrEmptyFinalAnswer) {
+				t.Fatalf("%q: err = %v, want ErrEmptyFinalAnswer", tc.content, err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Fatalf("%q: got %q, err %v", tc.content, got, err)
+		}
+	}
+}

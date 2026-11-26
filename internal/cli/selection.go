@@ -453,28 +453,27 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 			// What the rewind left has not just been compacted.
 			JustCompacted = false
 		}
-		// run the auto compaction check and compaction in the AgentLoop, before inference hit
-		ans, err := IsAutoCompactionNeeded(sess)
+		ans, err := sess.NearlyFull()
 		if err != nil {
 			return logErrResult(err)
 		}
 		if ans {
 			if err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted); err != nil {
-				log.Printf("could not auto compact session, proceeding with no compaction, err: %v", err)
+				logAutoCompactionError(err)
 			}
 		}
 
-		// The loop calls this between two requests of the run when the context
-		// window is nearly full; its next request is cut from the compacted
-		// session.
+		// The loop calls this before any request that would fill most of the
+		// window, for as long as it keeps compacting.
 		midRunCompacted := false
-		compactMidRun := func() {
+		compactMidRun := func() bool {
 			if err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted); err != nil {
-				log.Printf("could not auto compact session, proceeding with no compaction, err: %v", err)
-				return
+				logAutoCompactionError(err)
+				return false
 			}
 			log.Println("Session Compacted.")
 			midRunCompacted = true
+			return true
 		}
 
 		answer, err := harnessCore.AgentLoop(ctx, sess, agentConf, msg, r, compactMidRun)
@@ -564,7 +563,8 @@ func logErrResult(err error) (tui.AgentResult, error) {
 }
 
 // compactSession runs one compaction and saves it. Every compaction
-// (/compact, auto, mid-run) goes through here.
+// (/compact, auto, mid-run) goes through here. A compaction that could not
+// be saved still counts; the next save writes it.
 func compactSession(sess *harnessSession.Session, provider, model string, ctx context.Context, JustCompacted *bool) error {
 	tui.NotifyCompacting(true)
 	defer tui.NotifyCompacting(false)
@@ -574,21 +574,24 @@ func compactSession(sess *harnessSession.Session, provider, model string, ctx co
 	}
 
 	*JustCompacted = true
-	sess.LastPromptTokens = 0
+	// Scale the measured size down to the compacted history.
+	sess.RescalePromptTokens()
 
-	return harnessSession.Commit(sess)
+	if err := harnessSession.Commit(sess); err != nil {
+		log.Printf("Session compacted, but it could not be saved: %v", err)
+	}
+
+	return nil
 }
-func IsAutoCompactionNeeded(sess *harnessSession.Session) (bool, error) {
-	ctxLimit := sess.ContextLimit
-	currTokenCost := sess.LastPromptTokens
 
-	if ctxLimit <= 0 {
-		return false, fmt.Errorf("invalid context limit: %d", ctxLimit)
+// logAutoCompactionError reports an automatic compaction that did not happen.
+// A refusal is normal (nothing older is left), so it is not reported.
+func logAutoCompactionError(err error) {
+	switch {
+	case errors.Is(err, ErrNothingToCompact):
+	case errors.Is(err, context.Canceled):
+		log.Println("Compaction cancelled.")
+	default:
+		log.Printf("Compaction failed: %v", err)
 	}
-
-	if currTokenCost >= ctxLimit-ctxLimit/4 {
-		return true, nil
-	}
-
-	return false, nil
 }
