@@ -66,13 +66,19 @@ func readIndexArg(raw any, name string) (int, error) {
 // non-positive endLine means open ended. At most MaxReadLines lines are
 // returned; the reply reports any clamp and the next start_line to request.
 func ReadFile(path string, startLine, endLine int) (string, error) {
+	return ReadFileAs(path, path, startLine, endLine)
+}
+
+// ReadFileAs is ReadFile reading path but naming it shownAs in every reply.
+// Secure Mode reads a staged file this way under its workspace path.
+func ReadFileAs(path, shownAs string, startLine, endLine int) (string, error) {
 	if startLine < 1 {
 		startLine = 1 // defensive; ReadFileArgs already enforces this
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		return "", fmt.Errorf("reading file %q: %w", path, err)
+		return "", fmt.Errorf("reading file %q: %w", shownAs, err)
 	}
 	defer f.Close()
 
@@ -92,9 +98,9 @@ func ReadFile(path string, startLine, endLine int) (string, error) {
 	for line := 1; line < startLine; line++ {
 		if _, err := reader.ReadString('\n'); err != nil {
 			if err == io.EOF {
-				return fmt.Sprintf("[read_file: %s has fewer than %d lines, nothing to read]\n", path, startLine), nil
+				return fmt.Sprintf("[read_file: %s has fewer than %d lines, nothing to read]\n", shownAs, startLine), nil
 			}
-			return "", fmt.Errorf("reading file %q: %w", path, err)
+			return "", fmt.Errorf("reading file %q: %w", shownAs, err)
 		}
 	}
 
@@ -112,7 +118,7 @@ func ReadFile(path string, startLine, endLine int) (string, error) {
 				atEOF = true
 				break
 			}
-			return "", fmt.Errorf("reading file %q: %w", path, err)
+			return "", fmt.Errorf("reading file %q: %w", shownAs, err)
 		}
 	}
 
@@ -124,7 +130,7 @@ func ReadFile(path string, startLine, endLine int) (string, error) {
 		case len(rest) > 0 || err == nil:
 			moreRemains = true
 		case err != io.EOF:
-			return "", fmt.Errorf("reading file %q: %w", path, err)
+			return "", fmt.Errorf("reading file %q: %w", shownAs, err)
 		}
 	}
 

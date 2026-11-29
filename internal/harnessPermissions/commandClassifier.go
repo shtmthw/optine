@@ -72,6 +72,13 @@ var specs = map[string]spec{
 
 // ClassifyCommand returns one Action per simple command. An error means deny.
 func ClassifyCommand(cmd, startDir string) ([]Action, error) {
+	return ClassifyCommandIn(HostFS, cmd, startDir)
+}
+
+// ClassifyCommandIn is ClassifyCommand with paths resolved through fsys. In
+// Secure Mode fsys is the sandbox's view, so a directory that exists only in
+// the staged changes can still be cd'd into.
+func ClassifyCommandIn(fsys FS, cmd, startDir string) ([]Action, error) {
 	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
 	f, err := parser.Parse(strings.NewReader(cmd), "")
 	if err != nil {
@@ -81,13 +88,13 @@ func ClassifyCommand(cmd, startDir string) ([]Action, error) {
 		return nil, errors.New("empty command")
 	}
 
-	dir, err := resolvePath(startDir, ".")
+	dir, err := resolvePathIn(fsys, startDir, ".")
 	if err != nil {
 		return nil, err
 	}
 	var all []Action
 	for _, st := range f.Stmts {
-		acts, newDir, err := classifyStmt(st, dir)
+		acts, newDir, err := classifyStmt(fsys, st, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -99,11 +106,11 @@ func ClassifyCommand(cmd, startDir string) ([]Action, error) {
 
 // classifyStmt supports simple commands, &&, ||, pipes and redirects.
 // Everything else is rejected so the caller can deny it.
-func classifyStmt(st *syntax.Stmt, dir string) ([]Action, string, error) {
+func classifyStmt(fsys FS, st *syntax.Stmt, dir string) ([]Action, string, error) {
 	if st.Background || st.Coprocess {
 		return nil, dir, errors.New("background commands are not supported")
 	}
-	rclass, rpaths, err := classifyRedirs(st.Redirs, dir)
+	rclass, rpaths, err := classifyRedirs(fsys, st.Redirs, dir)
 	if err != nil {
 		return nil, dir, err
 	}
@@ -116,7 +123,7 @@ func classifyStmt(st *syntax.Stmt, dir string) ([]Action, string, error) {
 		return []Action{{Dir: dir, Class: rclass, Paths: rpaths}}, dir, nil
 
 	case *syntax.CallExpr:
-		act, newDir, err := classifyCall(c, dir)
+		act, newDir, err := classifyCall(fsys, c, dir)
 		if err != nil {
 			return nil, dir, err
 		}
@@ -130,11 +137,11 @@ func classifyStmt(st *syntax.Stmt, dir string) ([]Action, string, error) {
 		}
 		switch c.Op {
 		case syntax.AndStmt, syntax.OrStmt:
-			left, d1, err := classifyStmt(c.X, dir)
+			left, d1, err := classifyStmt(fsys, c.X, dir)
 			if err != nil {
 				return nil, dir, err
 			}
-			right, d2, err := classifyStmt(c.Y, d1)
+			right, d2, err := classifyStmt(fsys, c.Y, d1)
 			if err != nil {
 				return nil, dir, err
 			}
@@ -145,11 +152,11 @@ func classifyStmt(st *syntax.Stmt, dir string) ([]Action, string, error) {
 
 		case syntax.Pipe, syntax.PipeAll:
 			// every stage is its own process, a cd in one doesn't carry over
-			left, _, err := classifyStmt(c.X, dir)
+			left, _, err := classifyStmt(fsys, c.X, dir)
 			if err != nil {
 				return nil, dir, err
 			}
-			right, _, err := classifyStmt(c.Y, dir)
+			right, _, err := classifyStmt(fsys, c.Y, dir)
 			if err != nil {
 				return nil, dir, err
 			}
@@ -160,7 +167,7 @@ func classifyStmt(st *syntax.Stmt, dir string) ([]Action, string, error) {
 	return nil, dir, fmt.Errorf("unsupported construct %T", st.Cmd)
 }
 
-func classifyCall(c *syntax.CallExpr, dir string) (Action, string, error) {
+func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, error) {
 	act := Action{Dir: dir}
 
 	// FOO=bar cmd can change behavior (PATH, LD_PRELOAD...), so no assignments
@@ -191,11 +198,11 @@ func classifyCall(c *syntax.CallExpr, dir string) (Action, string, error) {
 		if len(words) != 2 || strings.HasPrefix(act.Argv[1], "-") || words[1].GlobAt >= 0 {
 			return act, dir, errors.New("cd needs exactly one plain path")
 		}
-		target, err := resolvePath(dir, act.Argv[1])
+		target, err := resolvePathIn(fsys, dir, act.Argv[1])
 		if err != nil {
 			return act, dir, err
 		}
-		if fi, err := os.Stat(target); err != nil || !fi.IsDir() {
+		if fi, err := statIn(fsys, target); err != nil || !fi.IsDir() {
 			return act, dir, fmt.Errorf("cd target %q is not an existing directory", target)
 		}
 		act.Class = Read
@@ -205,7 +212,7 @@ func classifyCall(c *syntax.CallExpr, dir string) (Action, string, error) {
 
 	// ./script or /usr/bin/x: we match on the typed name, so a path is never "ls"
 	if strings.Contains(name, "/") {
-		p, err := resolvePath(dir, name)
+		p, err := resolvePathIn(fsys, dir, name)
 		if err != nil {
 			return act, dir, err
 		}
@@ -247,7 +254,7 @@ func classifyCall(c *syntax.CallExpr, dir string) (Action, string, error) {
 
 	mode := act.Class &^ (Network | Exec)
 	for _, w := range pathWords {
-		p, err := wordPath(dir, w)
+		p, err := wordPath(fsys, dir, w)
 		if err != nil {
 			return act, dir, err
 		}
@@ -297,7 +304,7 @@ func splitFind(args []word) (starts, expr []word) {
 	return starts, args[i:]
 }
 
-func classifyRedirs(rs []*syntax.Redirect, dir string) (Class, []Access, error) {
+func classifyRedirs(fsys FS, rs []*syntax.Redirect, dir string) (Class, []Access, error) {
 	var class Class
 	var paths []Access
 	for _, r := range rs {
@@ -326,7 +333,7 @@ func classifyRedirs(rs []*syntax.Redirect, dir string) (Class, []Access, error) 
 		if err != nil {
 			return 0, nil, err
 		}
-		p, err := wordPath(dir, w)
+		p, err := wordPath(fsys, dir, w)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -432,9 +439,9 @@ func evalWord(w *syntax.Word) (word, error) {
 
 // wordPath resolves a word to the path the policy should check. For a glob it
 // returns the directory before the first glob character.
-func wordPath(dir string, w word) (string, error) {
+func wordPath(fsys FS, dir string, w word) (string, error) {
 	if w.GlobAt < 0 {
-		return resolvePath(dir, w.Text)
+		return resolvePathIn(fsys, dir, w.Text)
 	}
 	if strings.Contains(w.Text[w.GlobAt:], "..") {
 		return "", errors.New("glob containing .. is not supported")
@@ -446,7 +453,7 @@ func wordPath(dir string, w word) (string, error) {
 	} else if i > 0 {
 		base = prefix[:i]
 	}
-	return resolvePath(dir, base)
+	return resolvePathIn(fsys, dir, base)
 }
 
 // resolvePath makes p absolute and resolves symlinks, including the deepest
@@ -456,6 +463,11 @@ func wordPath(dir string, w word) (string, error) {
 // Known gap: filepath.Clean handles "link/.." lexically, while the kernel
 // follows the link first.
 func resolvePath(dir, p string) (string, error) {
+	return resolvePathIn(HostFS, dir, p)
+}
+
+// resolvePathIn is resolvePath through fsys.
+func resolvePathIn(fsys FS, dir, p string) (string, error) {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
 	}
@@ -463,10 +475,10 @@ func resolvePath(dir, p string) (string, error) {
 
 	cur, rest := p, ""
 	for {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
+		if real, err := fsys.EvalSymlinks(cur); err == nil {
 			return filepath.Join(real, rest), nil
 		}
-		if _, err := os.Lstat(cur); err == nil {
+		if _, err := fsys.Lstat(cur); err == nil {
 			return "", fmt.Errorf("cannot resolve %q (dangling or looping symlink?)", cur)
 		}
 		parent := filepath.Dir(cur)

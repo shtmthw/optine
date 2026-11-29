@@ -21,17 +21,8 @@ const (
 
 // AskFunc prompts the user to approve one tool call.
 func AskFunc(tool string, reader *bufio.Reader, arguments map[string]any, content string) (Answer, error) {
-	log.Printf("\nThe agent wants to run:\n  tool: %s", tool)
-
-	encodedArgs, err := json.MarshalIndent(arguments, "  ", "  ")
-	if err != nil {
-		return No, fmt.Errorf("encoding tool arguments for approval: %w", err)
-	}
-
-	log.Printf("  arguments:\n%s", encodedArgs)
-
-	if strings.TrimSpace(content) != "" {
-		log.Printf("  description: %s", content)
+	if err := logRequest(tool, arguments, content); err != nil {
+		return No, err
 	}
 
 	// Notify the active interface that a prompt is up; the CLI ignores it.
@@ -54,4 +45,70 @@ func AskFunc(tool string, reader *bufio.Reader, arguments map[string]any, conten
 	default:
 		return No, nil
 	}
+}
+
+// logRequest shows what the agent wants to run, above the prompt line.
+func logRequest(tool string, arguments map[string]any, content string) error {
+	log.Printf("\nThe agent wants to run:\n  tool: %s", tool)
+
+	encodedArgs, err := json.MarshalIndent(arguments, "  ", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding tool arguments for approval: %w", err)
+	}
+
+	log.Printf("  arguments:\n%s", encodedArgs)
+
+	if strings.TrimSpace(content) != "" {
+		log.Printf("  description: %s", content)
+	}
+
+	return nil
+}
+
+// AskToolChoice prompts like AskFunc for a request of the agent, with
+// choices as the buttons; see AskChoice.
+func AskToolChoice(tool string, reader *bufio.Reader, arguments map[string]any, content string, choices []approval.Choice) (string, error) {
+	if err := logRequest(tool, arguments, content); err != nil {
+		return "", err
+	}
+
+	return AskChoice(reader, "", choices)
+}
+
+// AskChoice asks the user question with choices as the buttons, and returns
+// the Key of the choice picked: typed as the key or as the label's word ("s"
+// or "session" for "[s] session"). Anything else returns "", which callers
+// must treat as the safe answer (no, skip, keep). An attached interface
+// shows the question with the buttons; without one it is printed.
+func AskChoice(reader *bufio.Reader, question string, choices []approval.Choice) (string, error) {
+	approval.NotifyChoices(question, choices)
+
+	if !approval.Attached() {
+		labels := make([]string, len(choices))
+		for i, c := range choices {
+			labels[i] = c.Label
+		}
+		if question != "" {
+			log.Print(question)
+		}
+		log.Print("Choose: " + strings.Join(labels, "  ") + ": ")
+	}
+
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+
+	answer := strings.ToLower(strings.TrimSpace(line))
+	for _, c := range choices {
+		word := c.Label
+		if _, after, ok := strings.Cut(c.Label, "] "); ok {
+			word = after
+		}
+		if answer == strings.ToLower(c.Key) || answer == strings.ToLower(word) {
+			return c.Key, nil
+		}
+	}
+
+	return "", nil
 }

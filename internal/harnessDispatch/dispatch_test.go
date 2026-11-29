@@ -10,11 +10,17 @@ import (
 
 	"github.com/mattthew/optine/internal/dataTypes"
 	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/mattthew/optine/internal/harnessProxy"
 )
 
 // TestMain points the config dir at a temp location so the audit log and any
 // derived state never touch the real ~/.config during the test run.
 func TestMain(m *testing.M) {
+	// In a Secure Mode test this binary is the sandbox's network relay.
+	if len(os.Args) > 1 && os.Args[1] == harnessProxy.RelayArg {
+		os.Exit(harnessProxy.Relay(os.Args[2:]))
+	}
+
 	dir, err := os.MkdirTemp("", "optine-dispatch-*")
 	if err != nil {
 		panic(err)

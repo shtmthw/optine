@@ -49,6 +49,8 @@ type sessionFile struct {
 	GitStatus    bool         `json:"git_status,omitempty"`
 	LocalOnly    bool         `json:"local_only,omitempty"`
 	ToolCall     bool         `json:"tool_call,omitempty"`
+	Secure       bool         `json:"secure,omitempty"`
+	SecureFrom   int          `json:"secure_from,omitempty"`
 	Compactions  []Compaction `json:"compactions,omitempty"`
 	// LegacyCompacted and LegacyCompaction are how files saved before
 	// Compactions held their one summary. They are read, never written.
@@ -94,6 +96,8 @@ func toFile(s *Session) sessionFile {
 		GitStatus:         s.GitStatus,
 		LocalOnly:         s.LocalOnly,
 		ToolCall:          s.ToolCall,
+		Secure:            s.Secure,
+		SecureFrom:        s.SecureFrom,
 		Compactions:       s.Compactions,
 		RunCount:          s.RunCount,
 		TotalUserMessages: s.TotalUserMessages,
@@ -271,6 +275,8 @@ func Load(uid string) (*Session, error) {
 		GitStatus:         f.GitStatus,
 		LocalOnly:         f.LocalOnly,
 		ToolCall:          f.ToolCall,
+		Secure:            f.Secure,
+		SecureFrom:        f.SecureFrom,
 		Compactions:       f.compactions(),
 		RunCount:          f.RunCount,
 		TotalUserMessages: f.TotalUserMessages,

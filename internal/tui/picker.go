@@ -23,6 +23,7 @@ const (
 	pickerSession
 	pickerRewind
 	pickerEffort
+	pickerOption // a short list of labelled options with its own header
 )
 
 // pickerTexts are each kind's header and search placeholder.
@@ -31,6 +32,7 @@ var pickerTexts = map[pickerKind][2]string{
 	pickerSession: {"Select a session (↑/↓, Enter, Esc, click):", "search a session by typing on your keyboard"},
 	pickerRewind:  {"Select a message to rewind to (↑/↓, Enter, Esc, click):", "search a message by typing on your keyboard"},
 	pickerEffort:  {"Select an effort level (↑/↓, Enter, Esc, click):", "search a level by typing on your keyboard"},
+	pickerOption:  {"Select an option (↑/↓, Enter, Esc, click):", "search an option by typing on your keyboard"},
 }
 
 // pickerOpenMsg opens the shared picker in the TUI.
@@ -39,8 +41,9 @@ type pickerOpenMsg struct {
 	choices []string                  // pickerModel: model IDs; pickerEffort: levels
 	metas   []harnessSession.Meta     // pickerSession: saved sessions
 	turns   []harnessSession.UserTurn // pickerRewind: the user's messages
-	labels  []string                  // pickerEffort: the row shown for each choice
-	current string                    // pickerEffort: the choice marked <current>
+	labels  []string                  // pickerEffort, pickerOption: the row shown for each choice
+	current string                    // pickerEffort, pickerOption: the choice marked <current>
+	header  string                    // pickerOption: the header line
 	result  chan string
 }
 
@@ -58,6 +61,7 @@ type pickerRow struct {
 // query, and where the list is.
 type pickerState struct {
 	kind    pickerKind
+	header  string // replaces the kind's header when set
 	all     []pickerRow
 	rows    []pickerRow
 	current string
@@ -86,7 +90,7 @@ func (p pickerState) active() bool { return p.kind != pickerNone }
 
 // isCurrent reports whether row is the one marked <current>.
 func (p pickerState) isCurrent(row pickerRow) bool {
-	return p.kind == pickerEffort && p.current != "" && row.id == p.current
+	return (p.kind == pickerEffort || p.kind == pickerOption) && p.current != "" && row.id == p.current
 }
 
 // openPicker resets the shared picker from an open message. Sessions are
@@ -107,7 +111,7 @@ func (m *Model) openPicker(msg pickerOpenMsg) {
 			all = append(all, pickerRow{id: strconv.Itoa(t.Number), text: text, search: strings.ToLower(text), turn: t})
 		}
 
-	case pickerEffort:
+	case pickerEffort, pickerOption:
 		for i, level := range msg.choices {
 			label := rowAt(msg.labels, i)
 			text := level
@@ -127,7 +131,7 @@ func (m *Model) openPicker(msg pickerOpenMsg) {
 		}
 	}
 
-	m.picker = pickerState{kind: msg.kind, all: all, rows: all, current: msg.current, result: msg.result}
+	m.picker = pickerState{kind: msg.kind, header: msg.header, all: all, rows: all, current: msg.current, result: msg.result}
 	m.picker.width = m.picker.boxWidth()
 	activePickerResult = msg.result
 
@@ -147,7 +151,7 @@ func (m *Model) openPicker(msg pickerOpenMsg) {
 // the placeholder and the worst-case "n/n" counter so the pinned row never
 // wraps.
 func (p pickerState) boxWidth() int {
-	header, placeholder := pickerHeader(p.kind)
+	header, placeholder := p.texts()
 
 	width := lipgloss.Width(header)
 	for _, row := range p.all {
@@ -161,6 +165,16 @@ func (p pickerState) boxWidth() int {
 	minContent := placeholder + "   " + fmt.Sprintf("%d/%d", len(p.all), len(p.all))
 
 	return max(width, lipgloss.Width(minContent)+4)
+}
+
+// texts returns the picker's header and search placeholder.
+func (p pickerState) texts() (header, placeholder string) {
+	header, placeholder = pickerHeader(p.kind)
+	if p.header != "" {
+		header = p.header
+	}
+
+	return header, placeholder
 }
 
 // pickerHeader returns the header and search placeholder for kind; anything
@@ -402,7 +416,7 @@ func (m Model) pickerView() string {
 	}
 
 	p := m.picker
-	header, placeholder := pickerHeader(p.kind)
+	header, placeholder := p.texts()
 	visibleCount := m.pickerVisibleCount()
 	scroll := clampInt(p.scroll, 0, max(len(p.rows)-visibleCount, 0))
 

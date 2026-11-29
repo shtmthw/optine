@@ -37,6 +37,11 @@ func readAsk(reader *bufio.Reader, realPath, prompt string) (Answer, error) {
 
 // ReadFilePolicy resolves and approves a read target.
 func ReadFilePolicy(arguments map[string]any, reader *bufio.Reader) (string, error) {
+	return ReadFilePolicyIn(HostFS, arguments, reader)
+}
+
+// ReadFilePolicyIn is ReadFilePolicy with the path resolved through fsys.
+func ReadFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader) (string, error) {
 	path, err := pathArgument(arguments)
 	if err != nil {
 		return "", err
@@ -47,7 +52,7 @@ func ReadFilePolicy(arguments map[string]any, reader *bufio.Reader) (string, err
 		return "", fmt.Errorf("resolving path %q: %w", path, err)
 	}
 
-	realPath, err := filepath.EvalSymlinks(absPath)
+	realPath, err := fsys.EvalSymlinks(absPath)
 	if err != nil {
 		return "", fmt.Errorf("resolving path %q: %w", path, err)
 	}

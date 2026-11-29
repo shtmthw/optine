@@ -97,6 +97,11 @@ type Session struct {
 	GitStatus bool
 	LocalOnly bool
 	ToolCall  bool
+	// Secure is Secure Mode, set by /sandb and never turned off: bash runs
+	// sandboxed and every change is staged for review. SecureFrom is the
+	// number of the first message that ran in Secure Mode.
+	Secure     bool
+	SecureFrom int
 	// Compactions lists the session's compactions, oldest first, numbered
 	// from 1. The model sees the latest one; the earlier ones stay so a rewind
 	// past the latest can fall back to them. Empty means not compacted.

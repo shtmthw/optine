@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -37,6 +38,18 @@ func modelWithEffort(model, effort string) string {
 	}
 
 	return model + " · effort " + effort
+}
+
+// secureLabel is the header's Secure Mode indicator, "" in Casual Mode.
+func secureLabel(staged int) string {
+	switch {
+	case staged < 0:
+		return ""
+	case staged == 0:
+		return " · secure · nothing staged"
+	}
+
+	return " · secure · " + strconv.Itoa(staged) + " staged"
 }
 
 // headerSides lists the center text (provider, model, session) and the

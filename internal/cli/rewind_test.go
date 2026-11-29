@@ -98,7 +98,7 @@ func TestRewindMessagesRestoresFilesAndHistory(t *testing.T) {
 			f.run("two", func() { f.write("a.txt", "a2\n"); f.write("b.txt", "b2\n") })
 			f.run("three", func() { f.write("a.txt", "a3\n"); _ = os.Remove(filepath.Join(f.work, "b.txt")) })
 
-			restored, err := rewindMessages(2, f.sess, f.work, f.configDir)
+			restored, _, err := rewindMessages(2, f.sess, f.work, f.configDir)
 			if err != nil {
 				t.Fatalf("rewindMessages: %v", err)
 			}
@@ -139,7 +139,7 @@ func TestRewindMessagesSkipsNumbersWithoutRuns(t *testing.T) {
 	f.sess.AppendUser("User has:\nReverted: nothing\n") // message 2: no snapshots
 	f.run("three", func() { f.write("a.txt", "a3\n") })
 
-	if _, err := rewindMessages(2, f.sess, f.work, f.configDir); err != nil {
+	if _, _, err := rewindMessages(2, f.sess, f.work, f.configDir); err != nil {
 		t.Fatalf("rewindMessages: %v", err)
 	}
 
@@ -156,7 +156,7 @@ func TestRewindMessagesRejectsBadCounts(t *testing.T) {
 	f.run("one", func() {})
 
 	for _, n := range []int{0, -1, 2} {
-		if _, err := rewindMessages(n, f.sess, f.work, f.configDir); err == nil {
+		if _, _, err := rewindMessages(n, f.sess, f.work, f.configDir); err == nil {
 			t.Fatalf("rewindMessages(%d) of 1 message should fail", n)
 		}
 	}
@@ -189,48 +189,52 @@ func stubPickRewind(t *testing.T, pick int) *[]int {
 	return offered
 }
 
-// Picking a message redraws the conversation up to it and hands its text
-// back, but leaves the session itself alone until the next message.
-func TestOpenRewindCutsOnlyTheView(t *testing.T) {
+// Picking a message rewinds everything at once: the files, the history and
+// the saved session; the conversation is redrawn up to it and its text
+// handed back.
+func TestOpenRewindAppliesAtOnce(t *testing.T) {
+	freshAuth(t)
 	f := newRewindFixture(t, false)
 	f.write("a.txt", "a0\n")
 	f.run("one", func() {})
 	f.run("two", func() { f.write("a.txt", "a2\n") })
-	f.run("three", func() {})
+	f.run("three", func() { f.write("b.txt", "b3\n") })
+	f.sess.RunCount = 3
 
 	offered := stubPickRewind(t, 2)
+	view := tui.TranscriptMessages(f.sess.TranscriptBefore(f.sess.UserTurns()[1].Index))
 
-	pending, result := openRewind(f.sess, 0)
+	result := openRewind(f.sess, f.configDir)
 
-	if pending != 2 {
-		t.Fatalf("pending = %d, want 2", pending)
-	}
 	if !slices.Equal(*offered, []int{3, 2, 1}) {
 		t.Fatalf("offered %v, want newest first", *offered)
 	}
 	if result.Input != "two" {
 		t.Fatalf("input = %q, want the picked message", result.Input)
 	}
-
-	view := tui.TranscriptMessages(f.sess.TranscriptBefore(f.sess.UserTurns()[1].Index))
 	if len(result.Messages) != len(view)+1 || !slices.Equal(result.Messages[:len(view)], view) {
 		t.Fatalf("view = %+v, want the transcript before message 2 and a notice", result.Messages)
 	}
-	if notice := result.Messages[len(view)]; notice.Role != "command" {
-		t.Fatalf("last row = %+v, want the /rewind notice box", notice)
+	notice := result.Messages[len(view)]
+	if notice.Role != "command" || !strings.Contains(notice.Content, "Put back: a.txt, b.txt") {
+		t.Fatalf("notice = %+v, want the files put back", notice)
 	}
 
-	if len(f.sess.UserTurns()) != 3 || f.read("a.txt") != "a2\n" {
-		t.Fatal("openRewind changed the session or files before the next message")
+	if len(f.sess.UserTurns()) != 1 || f.read("a.txt") != "a0\n" || f.read("b.txt") != "<missing>" {
+		t.Fatalf("the rewind should apply at once: turns=%d a=%q b=%q", len(f.sess.UserTurns()), f.read("a.txt"), f.read("b.txt"))
+	}
+	saved, err := harnessSession.Load(f.sess.UID)
+	if err != nil || len(saved.UserTurns()) != 1 {
+		t.Fatalf("the saved session should be rewound too: %v", err)
 	}
 
-	// A second /rewind only offers what is still on screen.
+	// A second /rewind offers what is left.
 	offered = stubPickRewind(t, 0)
-	if again, result := openRewind(f.sess, pending); again != 2 || result.Messages != nil {
-		t.Fatalf("cancelled /rewind = (%d, %+v), want the earlier pick kept and no redraw", again, result)
+	if result := openRewind(f.sess, f.configDir); result.Messages != nil {
+		t.Fatalf("a cancelled /rewind redrew %+v", result)
 	}
 	if !slices.Equal(*offered, []int{1}) {
-		t.Fatalf("offered %v while message 2 is pending, want [1]", *offered)
+		t.Fatalf("offered %v, want [1]", *offered)
 	}
 }
 
@@ -238,21 +242,16 @@ func TestOpenRewindWithNothingToRewind(t *testing.T) {
 	f := newRewindFixture(t, false)
 	offered := stubPickRewind(t, 1)
 
-	if pending, result := openRewind(f.sess, 0); pending != 0 || result.Messages != nil {
-		t.Fatalf("empty session = (%d, %+v), want nothing", pending, result)
-	}
-
-	f.run("one", func() {})
-	if pending, _ := openRewind(f.sess, 1); pending != 1 {
-		t.Fatalf("pending = %d, want the earlier pick kept", pending)
+	if result := openRewind(f.sess, f.configDir); result.Messages != nil {
+		t.Fatalf("empty session = %+v, want nothing", result)
 	}
 	if len(*offered) != 0 {
 		t.Fatalf("the picker opened with nothing to offer: %v", *offered)
 	}
 }
 
-// Applying the pending rewind rewinds the files and saves the shortened
-// history, so the session file agrees with the working tree.
+// Applying a rewind rewinds the files and saves the shortened history, so
+// the session file agrees with the working tree.
 func TestApplyRewindSavesShortenedHistory(t *testing.T) {
 	freshAuth(t)
 
@@ -262,7 +261,7 @@ func TestApplyRewindSavesShortenedHistory(t *testing.T) {
 	f.run("two", func() { f.write("a.txt", "a2\n") })
 	f.sess.RunCount = 2 // Commit skips sessions that never ran
 
-	if err := applyRewind(f.sess, f.configDir, 2); err != nil {
+	if _, _, err := applyRewind(f.sess, f.configDir, 2); err != nil {
 		t.Fatalf("applyRewind: %v", err)
 	}
 
@@ -303,29 +302,31 @@ func compactedFixture(t *testing.T) *rewindFixture {
 // The /rewind notice says which compactions the pick goes back past and what
 // the model continues from, and says nothing when it keeps them all.
 func TestOpenRewindNamesDroppedCompactions(t *testing.T) {
-	cases := map[int]string{
-		4: "",
-		3: "This goes back past compaction #2, so its summary is dropped and the model continues from compaction #1.",
-		1: "This goes back past compactions #1-#2, so their summaries are dropped and the model sees the earlier messages in full.",
+	freshAuth(t)
+	cases := map[int]struct {
+		want string
+		kept int
+	}{
+		4: {"", 2},
+		3: {"This goes back past compaction #2, so its summary is dropped and the model continues from compaction #1.", 1},
+		1: {"This goes back past compactions #1-#2, so their summaries are dropped and the model sees the earlier messages in full.", 0},
 	}
 
-	for pick, want := range cases {
+	for pick, tc := range cases {
 		f := compactedFixture(t)
 		stubPickRewind(t, pick)
 
-		_, result := openRewind(f.sess, 0)
+		result := openRewind(f.sess, f.configDir)
 		notice := result.Messages[len(result.Messages)-1].Content
-		if want == "" {
+		if tc.want == "" {
 			if strings.Contains(notice, "compaction") {
 				t.Fatalf("pick %d: notice mentions a compaction it keeps: %q", pick, notice)
 			}
-			continue
+		} else if !strings.HasSuffix(notice, "\n"+tc.want) {
+			t.Fatalf("pick %d: notice = %q, want it to end with %q", pick, notice, tc.want)
 		}
-		if !strings.HasSuffix(notice, "\n"+want) {
-			t.Fatalf("pick %d: notice = %q, want it to end with %q", pick, notice, want)
-		}
-		if len(f.sess.Compactions) != 2 {
-			t.Fatal("openRewind dropped compactions before the next message")
+		if len(f.sess.Compactions) != tc.kept {
+			t.Fatalf("pick %d: %d compactions left, want %d", pick, len(f.sess.Compactions), tc.kept)
 		}
 	}
 }
@@ -338,7 +339,7 @@ func TestApplyRewindMovesWhatTheModelIsSent(t *testing.T) {
 
 	f := compactedFixture(t)
 
-	if err := applyRewind(f.sess, f.configDir, 3); err != nil {
+	if _, _, err := applyRewind(f.sess, f.configDir, 3); err != nil {
 		t.Fatalf("applyRewind: %v", err)
 	}
 
@@ -365,7 +366,7 @@ func TestApplyRewindMovesWhatTheModelIsSent(t *testing.T) {
 	}
 
 	// Going back past the last compaction sends the whole history again.
-	if err := applyRewind(f.sess, f.configDir, 1); err != nil {
+	if _, _, err := applyRewind(f.sess, f.configDir, 1); err != nil {
 		t.Fatalf("second applyRewind: %v", err)
 	}
 	if f.sess.IsCompacted() || len(f.sess.ModelMessages()) != len(f.sess.Messages) {
@@ -412,7 +413,7 @@ func TestApplyRewindForgetsSavedToolOutput(t *testing.T) {
 		}
 	}
 
-	if err := applyRewind(f.sess, f.configDir, 2); err != nil {
+	if _, _, err := applyRewind(f.sess, f.configDir, 2); err != nil {
 		t.Fatalf("applyRewind: %v", err)
 	}
 
@@ -432,19 +433,22 @@ func TestOpenRewindRestoresAMessageThatWasCutDown(t *testing.T) {
 	}
 	cut := "please look at this log\n[... this message was 38024 bytes in 2001 lines, too large for the context window; this shows its first 24 and last 19 bytes. The full message is saved at " + saved + ": read it with read_file and start_line/end_line, or grep it with bash, to see the rest ...]\na long pasted line\n"
 
-	sess := &harnessSession.Session{UID: "s"}
-	sess.AppendUser(cut)
-	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
-	sess.AppendUser("a short one")
-	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
+	session := func() *harnessSession.Session {
+		sess := &harnessSession.Session{UID: "s", Directory: t.TempDir()}
+		sess.AppendUser(cut)
+		sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
+		sess.AppendUser("a short one")
+		sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: "done"})
+		return sess
+	}
 
 	stubPickRewind(t, 1)
-	if _, result := openRewind(sess, 0); result.Input != full {
+	if result := openRewind(session(), t.TempDir()); result.Input != full {
 		t.Fatalf("prompt got %d bytes back, want the full %d", len(result.Input), len(full))
 	}
 
 	stubPickRewind(t, 2)
-	if _, result := openRewind(sess, 0); result.Input != "a short one" {
+	if result := openRewind(session(), t.TempDir()); result.Input != "a short one" {
 		t.Fatalf("an ordinary message came back as %q", result.Input)
 	}
 }

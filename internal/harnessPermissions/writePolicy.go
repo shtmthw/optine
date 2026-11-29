@@ -46,13 +46,18 @@ func writeArgs(arguments map[string]any) (path, content string, err error) {
 // other directories ask once per process, and approvals are shared with the
 // other file tools.
 func WriteFilePolicy(arguments map[string]any, reader *bufio.Reader) (realPath, content string, err error) {
+	return WriteFilePolicyIn(HostFS, arguments, reader)
+}
+
+// WriteFilePolicyIn is WriteFilePolicy with paths checked through fsys.
+func WriteFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader) (realPath, content string, err error) {
 	modelPath, content, err := writeArgs(arguments)
 	if err != nil {
 		return "", "", err
 	}
 
 	// Lstat so a symlink target is detected instead of followed.
-	if info, lerr := os.Lstat(modelPath); lerr == nil {
+	if info, lerr := fsys.Lstat(modelPath); lerr == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", "", fmt.Errorf("write_file %q: target is a symlink, writing through symlinks is not allowed", modelPath)
 		}
@@ -71,16 +76,21 @@ func WriteFilePolicy(arguments map[string]any, reader *bufio.Reader) (realPath, 
 
 	// Missing trailing components cannot be links.
 	dir := filepath.Dir(absPath)
-	if err := denySymlinkParents(dir); err != nil {
+	if err := denySymlinkParents(fsys, dir); err != nil {
 		return "", "", err
 	}
 
-	realPath, err = resolveWriteTarget(absPath)
+	realPath, err = resolveWriteTarget(fsys, absPath)
 	if err != nil {
 		return "", "", err
 	}
 
-	if fi, lerr := os.Lstat(realPath); lerr == nil {
+	// Optine's own state is never a write target, in either mode.
+	if IsProtected(realPath) {
+		return "", "", fmt.Errorf("write_file %q: this is optine's own state (network allowlist or sandbox staging), the agent may not write it", realPath)
+	}
+
+	if fi, lerr := fsys.Lstat(realPath); lerr == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
 			return "", "", fmt.Errorf("write_file %q: target is a symlink, writing through symlinks is not allowed", realPath)
 		}
@@ -140,10 +150,10 @@ func WriteFilePolicy(arguments map[string]any, reader *bufio.Reader) (realPath, 
 }
 
 // denySymlinkParents rejects a symlink anywhere on an existing parent path.
-func denySymlinkParents(dir string) error {
+func denySymlinkParents(fsys FS, dir string) error {
 	cur := dir
 	for {
-		if info, err := os.Lstat(cur); err == nil {
+		if info, err := fsys.Lstat(cur); err == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("write_file: parent %q is a symlink, writing through symlinks is not allowed", cur)
 			}
@@ -160,16 +170,16 @@ func denySymlinkParents(dir string) error {
 
 // resolveWriteTarget resolves the deepest existing ancestor of absPath and
 // appends the missing suffix lexically.
-func resolveWriteTarget(absPath string) (string, error) {
+func resolveWriteTarget(fsys FS, absPath string) (string, error) {
 	cur, rest := absPath, ""
 	for {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
+		if real, err := fsys.EvalSymlinks(cur); err == nil {
 			if rest == "" {
 				return real, nil
 			}
 			return filepath.Join(real, rest), nil
 		}
-		if _, err := os.Lstat(cur); err == nil {
+		if _, err := fsys.Lstat(cur); err == nil {
 			return "", fmt.Errorf("cannot resolve %q (dangling or looping symlink?)", cur)
 		}
 		parent := filepath.Dir(cur)

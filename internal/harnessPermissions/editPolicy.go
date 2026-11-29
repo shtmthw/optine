@@ -80,6 +80,18 @@ func additionArgs(arguments map[string]any) (path, newString string, err error) 
 	return path, newString, nil
 }
 
+// EditArguments parses edit_file's arguments with the same checks as
+// EditFilePolicy, without resolving or approving the path. Append mode
+// returns an empty oldString.
+func EditArguments(arguments map[string]any, isAddition bool) (path, oldString, newString string, err error) {
+	if isAddition {
+		path, newString, err = additionArgs(arguments)
+		return path, "", newString, err
+	}
+
+	return editArgs(arguments)
+}
+
 // EditAppendFlag reports whether edit_file is in append mode.
 func EditAppendFlag(arguments map[string]any) bool {
 	appendRaw, ok := arguments["append"]
@@ -105,6 +117,11 @@ func editAsk(reader *bufio.Reader, path, oldString, newString, prompt string, re
 // other file tools. Append mode returns an empty oldString and the content to
 // append.
 func EditFilePolicy(arguments map[string]any, reader *bufio.Reader, isAddition bool) (realPath, oldString, newString string, err error) {
+	return EditFilePolicyIn(HostFS, arguments, reader, isAddition)
+}
+
+// EditFilePolicyIn is EditFilePolicy with paths checked through fsys.
+func EditFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader, isAddition bool) (realPath, oldString, newString string, err error) {
 	var modelPath string
 	var argumentErr error
 
@@ -121,7 +138,7 @@ func EditFilePolicy(arguments map[string]any, reader *bufio.Reader, isAddition b
 	// Lstat before resolving so a symlink is seen as a symlink.
 	linkRemember := false
 	wasSymlink := false
-	info, lerr := os.Lstat(modelPath)
+	info, lerr := fsys.Lstat(modelPath)
 	switch {
 	case os.IsNotExist(lerr):
 		return "", "", "", fmt.Errorf("edit_file %q: file does not exist, cannot edit", modelPath)
@@ -146,12 +163,17 @@ func EditFilePolicy(arguments map[string]any, reader *bufio.Reader, isAddition b
 	if err != nil {
 		return "", "", "", fmt.Errorf("resolving path %q: %w", modelPath, err)
 	}
-	realPath, err = filepath.EvalSymlinks(absPath)
+	realPath, err = fsys.EvalSymlinks(absPath)
 	if err != nil {
 		return "", "", "", fmt.Errorf("resolving path %q: %w", modelPath, err)
 	}
 
-	fi, err := os.Stat(realPath)
+	// Optine's own state is never an edit target, in either mode.
+	if IsProtected(realPath) {
+		return "", "", "", fmt.Errorf("edit_file %q: this is optine's own state (network allowlist or sandbox staging), the agent may not edit it", realPath)
+	}
+
+	fi, err := statIn(fsys, realPath)
 	if err != nil {
 		return "", "", "", fmt.Errorf("edit_file %q: %w", realPath, err)
 	}

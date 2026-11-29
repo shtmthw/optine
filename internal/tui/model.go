@@ -4,12 +4,18 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/mattthew/optine/internal/approval"
 	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/mattthew/optine/internal/slashCommands"
 )
 
 // AgentFunc is the interface between the TUI and the agent.
@@ -45,6 +51,8 @@ const (
 	// roleHelp is the /help command list. It is display-only: the agent
 	// never sees it and it is not part of the saved transcript.
 	roleHelp = "help"
+	// roleReview is one block of a Secure Mode review (Message.Review).
+	roleReview = "review"
 	// roleCommand is the output of a slash command, shown in a grey box. Its
 	// first line is the command, the rest is what the command printed.
 	roleCommand = "command"
@@ -53,6 +61,10 @@ const (
 type Message struct {
 	Role    string
 	Content string
+	Review  *ReviewBlock // roleReview only
+	// Expanded shows all of a review list's rows, not just the first
+	// reviewRowsShown; clicking its "show more" row toggles it.
+	Expanded bool
 }
 
 // approvalOption is one clickable "[y] once" style hotspot.
@@ -61,11 +73,12 @@ type approvalOption struct {
 	answer     string
 }
 
-// approvalChoices are the buttons shown while an approval is pending.
-var approvalChoices = []struct{ label, answer string }{
-	{"[y] once", "y"},
-	{"[a] always", "a"},
-	{"[N] no", "n"},
+// approvalChoices are the buttons shown while an approval is pending, unless
+// the prompt brings its own (approvalRequestedMsg.choices).
+var approvalChoices = []approval.Choice{
+	{Key: "y", Label: "[y] once"},
+	{Key: "a", Label: "[a] always"},
+	{Key: "n", Label: "[N] no"},
 }
 
 const (
@@ -80,8 +93,9 @@ const (
 	// promptPlaceholder fills the empty prompt with the key hints.
 	promptPlaceholder = "/ for commands · esc twice to interrupt · alt+c copy reply · pgup/pgdn scroll"
 
-	wheelStep   = 3    // lines scrolled per mouse-wheel notch
-	buttonGap   = "  " // spacing between approval buttons
+	wheelStep   = 3     // lines scrolled per mouse-wheel notch
+	buttonGap   = "   " // spacing between approval buttons
+	windowPad   = "  "  // left margin inside the approval window
 	cursorGlyph = "█"
 )
 
@@ -98,6 +112,9 @@ type Model struct {
 	// effort is the session's /effort level, shown beside the model unless
 	// it is the default.
 	effort string
+	// secureStaged is Secure Mode's staged-entry count for the header; -1
+	// in Casual Mode.
+	secureStaged int
 
 	input    string
 	cursor   int // rune index into input
@@ -127,7 +144,18 @@ type Model struct {
 
 	approvalCh      chan<- string
 	pendingApproval bool
-	hovered         string // answer of the approval button under the cursor, "" if none
+	approvalButtons []approval.Choice // buttons of the pending prompt; nil means approvalChoices
+
+	// A drag over the conversation selects text, copied when the button is
+	// let go. Points are {history line, screen column}; lines index the
+	// whole history, so a selection stays on its text while it scrolls.
+	selAnchor, selHead [2]int
+	selecting          bool   // the left button is down after a press in the history
+	selShown           bool   // a selection is highlighted
+	copyNote           string // "copied 42 characters" in the prompt row, "" for none
+	copySeq            int    // matches copyExpiredMsg to the latest note
+	approvalTitle      string // question of the pending prompt; "" means the default title
+	hovered            string // answer of the approval button under the cursor, "" if none
 
 	// clicks is a pointer so View (value receiver) can record hotspots
 	// that the next Update can read.
@@ -165,6 +193,9 @@ type clickTargets struct {
 	visible   bool // whether the buttons are on screen right now
 	maxScroll int  // largest valid Model.scroll for the current content
 
+	historyStart int // index in the history lines of the top screen row
+	historyRows  int // screen rows the history takes
+
 	pickerVisible  bool // whether the picker list is on screen
 	pickerFirstRow int  // screen row of the first picker row
 	pickerCount    int  // number of visible picker rows
@@ -184,6 +215,9 @@ type (
 	// escExpiredMsg disarms the first Esc once escWindow has passed.
 	escExpiredMsg struct{ seq int }
 
+	// copyExpiredMsg takes the "copied" note away after copyNoteTime.
+	copyExpiredMsg struct{ seq int }
+
 	agentFinishedMsg struct {
 		response string
 		swap     []Message
@@ -200,7 +234,12 @@ type (
 
 	// approvalRequestedMsg is sent when the harness asks for approval, routed
 	// from harnessPermissions.AskFunc through internal/approval.
-	approvalRequestedMsg struct{}
+	// choices are the prompt's own buttons (nil means approvalChoices) and
+	// question its own title ("" means the default one).
+	approvalRequestedMsg struct {
+		question string
+		choices  []approval.Choice
+	}
 
 	// sessionChangedMsg carries the UID of the active session, set on the
 	// first run and whenever /resume swaps sessions.
@@ -212,6 +251,13 @@ type (
 
 	// effortChangedMsg carries the level /effort picked to the header.
 	effortChangedMsg struct{ level string }
+
+	// secureChangedMsg carries Secure Mode's staged count (-1: Casual Mode).
+	secureChangedMsg struct{ staged int }
+
+	// commandsChangedMsg replaces the session's slash commands, when /sandb
+	// turns Secure Mode on or a session in the other mode is opened.
+	commandsChangedMsg struct{ commands []slashCommands.Command }
 
 	// modelLoadingMsg toggles the yellow loader row shown while a model is
 	// being loaded into memory to read its context length.
@@ -243,6 +289,33 @@ func NotifyModelChanged(provider, model, UID string) {
 // "" or "default" shows none.
 func NotifyEffortChanged(level string) {
 	send(effortChangedMsg{level: level})
+}
+
+// SetSecure shows Secure Mode in the header with staged entries waiting for
+// review; a negative count means Casual Mode. It also applies to the next
+// TUI started.
+func SetSecure(staged int) {
+	secureMu.Lock()
+	secureStatus = staged
+	secureMu.Unlock()
+
+	send(secureChangedMsg{staged: staged})
+}
+
+func currentSecure() int {
+	secureMu.Lock()
+	defer secureMu.Unlock()
+	return secureStatus
+}
+
+var (
+	secureMu     sync.Mutex
+	secureStatus = -1
+)
+
+// NotifyCommands replaces the slash commands the palette and /help offer.
+func NotifyCommands(commands []slashCommands.Command) {
+	send(commandsChangedMsg{commands: commands})
 }
 
 // NotifyModelLoading toggles the yellow "loading <model>..." loader in the
@@ -279,6 +352,8 @@ func New(
 		approvalCh: approvalCh,
 		clicks:     &clickTargets{},
 		cache:      &renderCache{dirty: true},
+
+		secureStaged: -1,
 	}
 
 	if resume != nil {
@@ -366,6 +441,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, sendApproval(m.approvalCh, "n")
 		}
 		m.pendingApproval = true
+		m.approvalButtons, m.approvalTitle = msg.choices, msg.question
 		m.hovered = ""
 		m.scroll = 0 // make sure the prompt is on screen
 
@@ -385,6 +461,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.effort = msg.level
 		m.cache.invalidate()
 
+	case secureChangedMsg:
+		m.secureStaged = msg.staged
+		m.cache.invalidate()
+
+	case reviewMsg:
+		block := msg.block
+		replaced := false
+		if msg.replace && block.Key != "" {
+			for i := range m.messages {
+				if r := m.messages[i].Review; r != nil && r.Key == block.Key {
+					m.messages[i].Review = &block
+					replaced = true
+					break
+				}
+			}
+		}
+		if !replaced {
+			m.messages = append(m.messages, Message{Role: roleReview, Review: &block})
+			// Lines printed after the block start a new box below it, so
+			// the conversation keeps the order things happened in.
+			m.commandMsg = -1
+		}
+		m.scroll = 0
+		m.cache.invalidate()
+
+	case removeReviewMsg:
+		kept := make([]Message, 0, len(m.messages))
+		for _, message := range m.messages {
+			if r := message.Review; r == nil || r.Key != msg.key {
+				kept = append(kept, message)
+			}
+		}
+		m.messages = kept
+		m.commandMsg = -1 // indexes moved; the next line starts a new box
+		m.cache.invalidate()
+
+	case commandsChangedMsg:
+		m.palette.commands = msg.commands
+		m.cache.invalidate()
+
 	case modelLoadingMsg:
 		m.modelLoading = msg.active
 		if msg.model != "" {
@@ -400,6 +516,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case escExpiredMsg:
 		if msg.seq == m.escSeq {
 			m.escArmed = false
+		}
+
+	case copyExpiredMsg:
+		if msg.seq == m.copySeq {
+			m.copyNote = ""
 		}
 
 	case tickMsg:
@@ -456,6 +577,9 @@ func (m *Model) setInput(s string) {
 }
 
 func (m Model) updateKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// A key ends a mouse selection and its "copied" note.
+	m.selShown, m.selecting, m.copyNote = false, false, ""
+
 	if m.picker.active() {
 		return m.updatePickerKey(msg)
 	}
@@ -544,7 +668,7 @@ func (m Model) updateInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "alt+c":
 		if text := lastAgentMessage(m.messages); text != "" {
-			_ = clipboard.WriteAll(text)
+			_ = copyText(text)
 		}
 
 	case "enter":
@@ -696,19 +820,134 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case msg.Button == tea.MouseButtonWheelDown:
 		m.scroll = m.scrolledBy(-wheelStep)
 
+	case msg.Action == tea.MouseActionMotion && m.selecting:
+		m.selHead = m.historyPoint(msg.X, msg.Y)
+		m.selShown = m.selHead != m.selAnchor
+
 	case msg.Action == tea.MouseActionMotion:
 		m.hovered = ""
 		if m.pendingApproval {
 			m.hovered = optionAt(m.clicks, msg.X, msg.Y)
 		}
 
-	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && m.pendingApproval:
-		if answer := optionAt(m.clicks, msg.X, msg.Y); answer != "" {
-			return m.answerApproval(answer)
+	case msg.Action == tea.MouseActionRelease && m.selecting:
+		m.selecting = false
+		if m.selShown {
+			return m.copySelection()
+		}
+
+	case msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft:
+		m.selShown, m.copyNote = false, ""
+		if i, ok := m.expanderAt(msg.Y); ok {
+			m.messages[i].Expanded = !m.messages[i].Expanded
+			m.cache.invalidate()
+			return m, nil
+		}
+		if m.pendingApproval {
+			if answer := optionAt(m.clicks, msg.X, msg.Y); answer != "" {
+				return m.answerApproval(answer)
+			}
+		}
+		// Anywhere else in the conversation a press starts a selection.
+		if msg.Y >= 0 && msg.Y < m.clicks.historyRows {
+			m.selAnchor = m.historyPoint(msg.X, msg.Y)
+			m.selHead, m.selecting = m.selAnchor, true
 		}
 	}
 
 	return m, nil
+}
+
+// copyText puts text on the clipboard; a variable so tests can catch it.
+var copyText = clipboard.WriteAll
+
+// copyNoteTime is how long the "copied" note stays in the prompt row.
+const copyNoteTime = 3 * time.Second
+
+// historyPoint is screen cell (x, y) as a {history line, column} point,
+// clamped to the history rows on screen.
+func (m Model) historyPoint(x, y int) [2]int {
+	y = clampInt(y, 0, max(m.clicks.historyRows-1, 0))
+
+	return [2]int{m.clicks.historyStart + y, max(x, 0)}
+}
+
+// selectionSpan orders the selection's points.
+func (m Model) selectionSpan() (from, to [2]int) {
+	from, to = m.selAnchor, m.selHead
+	if to[0] < from[0] || (to[0] == from[0] && to[1] < from[1]) {
+		from, to = to, from
+	}
+
+	return from, to
+}
+
+// selectionCols is the column range [a, b) the selection covers on line,
+// and whether it covers any of it.
+func (m Model) selectionCols(line int) (a, b int, ok bool) {
+	if !m.selShown {
+		return 0, 0, false
+	}
+	from, to := m.selectionSpan()
+	if line < from[0] || line > to[0] {
+		return 0, 0, false
+	}
+
+	a, b = 0, 1<<30
+	if line == from[0] {
+		a = from[1]
+	}
+	if line == to[0] {
+		b = to[1] + 1
+	}
+
+	return a, b, true
+}
+
+// selectedText is the selected history as plain text: styles stripped and
+// the padding panels leave at line ends trimmed.
+func (m Model) selectedText() string {
+	static, live, _ := m.historyLines()
+	lines := append(append([]string{}, static...), live...)
+	from, to := m.selectionSpan()
+
+	var out []string
+	for line := from[0]; line <= to[0] && line < len(lines); line++ {
+		a, b, _ := m.selectionCols(line)
+		plain := ansi.Strip(lines[line])
+		out = append(out, strings.TrimRight(ansi.Cut(plain, a, min(b, ansi.StringWidth(plain))), " "))
+	}
+
+	return strings.Join(out, "\n")
+}
+
+// copySelection copies the selected text and says so in the prompt row.
+func (m Model) copySelection() (tea.Model, tea.Cmd) {
+	text := m.selectedText()
+	if strings.TrimSpace(text) == "" {
+		m.selShown = false
+		return m, nil
+	}
+
+	m.copyNote = fmt.Sprintf("copied %d characters", utf8.RuneCountInString(text))
+	if err := copyText(text); err != nil {
+		m.copyNote = "could not copy: no clipboard tool (install wl-clipboard or xclip)"
+	}
+	m.copySeq++
+	seq := m.copySeq
+
+	return m, tea.Tick(copyNoteTime, func(time.Time) tea.Msg { return copyExpiredMsg{seq: seq} })
+}
+
+// expanderAt returns the message whose "show more" or "show fewer" row is
+// on screen row y.
+func (m Model) expanderAt(y int) (int, bool) {
+	if m.clicks == nil || m.cache == nil || y < 0 || y >= m.clicks.historyRows {
+		return 0, false
+	}
+	i, ok := m.cache.expanders[m.clicks.historyStart+y]
+
+	return i, ok && i < len(m.messages)
 }
 
 // scrolledBy returns the scroll offset after moving delta lines up (positive)

@@ -39,12 +39,12 @@ summarizes older messages when the context window fills up.
 12. /rewind to take the conversation and the files back to before any of your messages and edit it before sending again
 13. Compaction: /compact, or automatically before any request that would fill three quarters of the context window, summarizes the older messages so the session can keep going
 14. Context-window protection: tool output and pasted messages over a quarter of the window are saved in full and sent cut down, a long run clears its older tool results, and a request the provider rejects as too long is shrunk and resent
+15. Secure Mode (/sandb, Linux): bash runs in a bubblewrap sandbox over a read-only workspace, every change the agent makes is staged outside it, and nothing reaches your files until you /review it and /merge it
+16. A network proxy for bash in both modes: every host is allowed, denied or asked about, and every decision is audited
 
 ## The Planned Implementation Diagram.
 
 ![DIAGRAM](screenshots/Screenshot_20261112_110513.png)
-
-The link to it: [Excalidraw](https://excalidraw.com/#room=2399978c9a0befade30e,oUWfzHSql_iSfuXOmRaTzA)
 
 
 ## Requirements
@@ -55,6 +55,7 @@ The link to it: [Excalidraw](https://excalidraw.com/#room=2399978c9a0befade30e,o
 4. For web_search: SearXNG on localhost:8080 (set SEARXNG_BASE_URL to point elsewhere); a Tavily key set with /connect adds Tavily as a second crawler
 5. Optional: an OpenRouter API key, set with /connect, to run hosted models
 6. Optional: git for the git-backed snapshot backend; without it, snapshots use a content-addressed store
+7. For Secure Mode: Linux with bubblewrap 0.10 or newer, unprivileged user namespaces and overlayfs inside a user namespace (Linux 5.11 or newer); see Secure Mode below
 
 ## Build and run
 
@@ -126,12 +127,13 @@ to restore.
 ## Rewinding
 
 /rewind opens a picker of the messages you sent in this session, newest
-first. Picking one cuts the conversation on screen back to just before it and
-puts that message back in the prompt, so you can edit and resend it. The files
-and the saved session are left alone until you send your next message; then
-every run from the picked message on is undone, newest first, the history is
-cut there and saved, and your message runs on the rewound conversation.
-Leaving or switching sessions before that discards the rewind. A run without a
+first. Picking one rewinds everything to just before it, at once: every run
+from the picked message on is undone, newest first, the history is cut there
+and saved, the conversation on screen is cut back, and that message is put
+back in the prompt, so you can edit and resend it. In Secure Mode the merges
+made since are undone too and the staged changes go back to how they were
+when that message started, so nothing the rewound messages staged is left to
+review or merge. The /rewind notice lists the files put back. A run without a
 complete snapshot pair is reported and its files are left as they are.
 
 A compaction that covers the picked message summarizes messages the rewind
@@ -164,8 +166,7 @@ in parts, a summary cut off at the length limit is asked for again at half the
 length, and one that comes back too long is sent back once to be shortened.
 Each compaction covers at least one message more than the last, never your
 newest, and is saved numbered from 1, so a /rewind past the newest falls back
-to an older one. /compact is refused right after a compaction and while a
-/rewind waits for your next message.
+to an older one. /compact is refused right after a compaction.
 
 ## Large tool output
 
@@ -205,6 +206,14 @@ vLLM must be started with --reasoning-parser for the probe to see reasoning,
 and what each level does is up to the model's chat template. The model's
 reasoning text is not shown in the interface.
 
+## Copying text
+
+Drag with the mouse over any text in the conversation to select it; it is
+highlighted, and copied to the clipboard when you let go (the prompt row
+says how much). A click, a key or a new drag ends the selection. On Linux
+this needs wl-clipboard (Wayland) or xclip/xsel (X11). alt+c still copies
+the agent's last reply.
+
 ## Approvals
 
 When the model wants to run something risky, optine asks. Answer y to allow
@@ -216,6 +225,12 @@ the rest of the process. Sensitive file reads, edits and writes always prompt,
 even when their directory is approved; bash refuses sensitive paths outright.
 Reading optine's own saved tool output never prompts, since the model already
 saw it; writing or deleting there still asks.
+
+When bash reaches a host it has not reached before, the network proxy asks
+too. In Casual Mode the prompt is the same y / a / n, where a allows that host
+and port until optine exits. In Secure Mode it has four answers: y once, s for
+the session, a always (saved for this workspace), n no. A no also holds until
+optine exits, so one install cannot flood you with prompts.
 
 ## The safety model
 
@@ -241,6 +256,149 @@ snapshots live in your user config directory under optine, for example
 ~/.config/optine/audit.jsonl, casualMemory.md, sessions/, savedToolOutput/ and
 the snapshot stores on Linux.
 
+## Secure Mode
+
+Secure Mode is for letting the agent work without trusting what it runs.
+Type /sandb in a session to turn it on. It stays on for that session: /new
+and /resume keep it on, and a session saved in Secure Mode reopens in it.
+
+In Secure Mode:
+
+1. Every bash command runs in its own bubblewrap sandbox with new user, pid,
+   ipc, network, uts and cgroup namespaces, no capabilities, and no way to
+   make new user namespaces. When the command ends, everything it started
+   ends with it.
+2. Your workspace is the read-only lower layer of an overlay. Everything the
+   agent creates, changes or deletes lands in a staging dir under
+   ~/.config/optine/sandboxes/<session>/, outside the workspace. The agent
+   sees your files with its own changes on top, across any number of
+   commands and messages.
+3. read_file, write_file and edit_file follow the same rules: they read the
+   staged copy when there is one, write only into staging, refuse paths
+   outside the workspace, and do not follow symlinks. read_file reads only
+   what sandboxed bash could read. The one exception is the memory notebook
+   (~/.config/optine/casualMemory.md): read_file and edit_file use it in
+   place, without a prompt, as in Casual Mode. A symlink or hardlink in its
+   place is refused.
+4. Your home dir is an empty tmpfs inside the sandbox. Toolchain bin dirs
+   listed in ~/.config/optine/sandbox.json are mounted read-only at their
+   real paths; the defaults are ~/go/bin, ~/.cargo/bin, ~/.rustup,
+   ~/.local/bin, ~/.nvm/versions, ~/.bun/bin and ~/.deno/bin. Entries that
+   overlap credential dirs (~/.ssh, ~/.aws, ~/.config and so on) or optine's
+   config are refused, and Secure Mode does not start. Tool caches (Go,
+   npm, pip, cargo, yarn, bun) go to a per-session cache dir.
+5. The sandbox has no network. A relay inside it, the optine binary itself,
+   forwards 127.0.0.1:3128 to optine's proxy, and HTTP_PROXY, HTTPS_PROXY and
+   ALL_PROXY point there. Tools that do not use HTTP proxies (plain ssh, raw
+   sockets, UDP, most database drivers) fail, and that is intended.
+6. The bash classifier and its prompts work as in Casual Mode, but they
+   resolve paths through the sandbox's view, so a directory the agent created
+   there exists for them too.
+7. If the sandbox cannot be built, Secure Mode does not start and says why.
+   bash never falls back to running unsandboxed.
+
+The header shows "secure" and how many entries are staged. To bring changes
+in:
+
+1. /review lists every staged change, then shows each one as your file as
+   it is right now beside the agent's version, hunk by hunk with line
+   numbers, removed lines in red and added lines in green (stacked on
+   screens under 100 columns). A line you changed after the agent copied the
+   file shows as removed, so you see what a merge would overwrite. You
+   accept, reject or skip each one. A rejected change is dropped from
+   staging right away and your file is left as it is; only accepted
+   changes are ever written to your workspace, and only after you confirm.
+   Generated and dependency dirs (node_modules, build output, caches,
+   gitignored dirs) are one item each, and so is a deleted or replaced
+   directory, or a directory in place of a file, but each still needs your
+   decision. Lists of files show eight rows; click "show more" under one to
+   see the rest, "show fewer" to fold it. Risky changes are flagged: .git
+   hooks and config, Makefiles and other build scripts, package.json, CI
+   configs, .envrc, shell startup files, changed executable bits and
+   symlinks that point outside the workspace. You may accept all plain
+   source files at once, but only by choosing to.
+2. /merge, and only /merge, writes the accepted changes into your
+   workspace, after you confirm; /review only records your decisions, and
+   accepted changes wait for /merge however many reviews you run. A file
+   that changed since you reviewed it is not written; it is shown again for
+   a fresh decision. Writes go through a temp file and rename, keep the
+   staged mode, and never go through a symlink.
+   The agent is told which changes you merged and which you rejected; like
+   every such note (discards, reverts), it is saved with the session at
+   once, so it still reaches the model if you quit and resume first.
+3. /discard throws every staged change away, after you confirm.
+4. /revert undoes the latest merge and puts its changes back into staging for
+   another review; /redo applies it again. If you edited a merged file since,
+   optine shows the diff and asks before replacing it, and a directory the
+   merge created that you have put files in is kept.
+5. /rewind also covers Secure Mode, at once when you pick the message:
+   merges made after it are undone, and staging goes back to how it was
+   when that message started.
+
+Nothing is ever accepted by default.
+
+What Secure Mode guarantees: the agent's bash and file tools cannot change
+your workspace, your home dir, optine's config, the network allowlist or the
+staging dir behind your back; nothing they stage reaches your files without
+your decision on it; every network request from sandboxed bash goes through
+the proxy; and every network, merge, reject, discard, revert and rewind
+decision is in the audit log.
+
+What it does not guarantee:
+
+1. Reads are broad. Sandboxed bash can read your whole workspace, including
+   .env files and other secrets in it, and the system dirs mounted
+   read-only (/usr, parts of /etc). Anything it can read, it can send to a
+   domain you allowed.
+2. Review fatigue is real. A merge is only as safe as your reading of it;
+   the risky flags help, but they are a short list.
+3. web_search runs in optine itself, not in the sandbox. It asks before each
+   search unless you chose always. The memory notebook is edited in place
+   without review, and it is part of every future system prompt.
+4. Editing your files while a sandboxed command is running is undefined
+   overlay behaviour (it will not crash, but the command may see a mix). Edit
+   between commands.
+5. There is no seccomp filter yet (ptrace, process_vm_readv, io_uring and
+   non-unix sockets are planned to be blocked).
+6. Every run snapshots the staging dir, which reads every staged file; a very
+   large staging dir (a fresh node_modules) makes that slower.
+
+Linux requirements, checked by actually launching a test sandbox:
+
+1. bubblewrap 0.10 or newer (/usr/bin/bwrap is preferred, then your PATH)
+2. Unprivileged user namespaces. Ubuntu 24.04 and later block them through
+   AppArmor (kernel.apparmor_restrict_unprivileged_userns=1) until bwrap has
+   an AppArmor profile that allows them
+3. overlayfs inside a user namespace, Linux 5.11 or newer, on a config dir
+   filesystem with user.* xattrs (ext4, btrfs, xfs, tmpfs on 6.6+)
+
+macOS and other systems run Casual Mode only.
+
+## The network proxy
+
+Both modes send bash's network traffic through one proxy built into optine,
+for HTTP (absolute URLs) and HTTPS (CONNECT). Each request is decided by host
+and port:
+
+1. on the workspace's denylist: refused, even if it is also allowed
+2. on the workspace's allowlist, or allowed earlier this session: allowed
+3. anything else: asked about while the command runs, and denied when no
+   command is running to ask for
+
+Names are resolved only after a request is allowed, so the sandbox has no
+DNS to leak data through, and a name that resolves to this machine is
+refused (approve 127.0.0.1:port itself to reach a local server). The lists
+live in ~/.config/optine/network/<id>.json, one file per workspace, outside
+the workspace and never writable by the agent: {"allow": [...], "deny":
+[...]}. "Always" saves an exact host:port. You may add a host without a port
+or a wildcard such as *.example.com yourself.
+
+In Casual Mode there is no sandbox, so the proxy is cooperative: bash is only
+pointed at it through the proxy variables, and a tool that ignores them goes
+straight out. /network in Casual Mode lets you allow every domain until
+optine exits, for installs that reach many hosts; the denylist still applies.
+Secure Mode ignores that switch and always asks.
+
 ## Project layout
 
 1. internal/harnessCore, the provider agent loops, including recovery tests for malformed replies, plus keeping each request inside the context window and the tool output limit
@@ -256,8 +414,10 @@ the snapshot stores on Linux.
 11. internal/dataTypes, the shared provider request, response and message types
 12. internal/cli, the launcher, the provider, model and session pickers, and compaction
 13. internal/tui, the terminal interface, the launcher widgets and the command palette
-14. internal/slashCommands, the one list of slash commands per scope (launcher, local session, remote session)
-15. cmd/agent, the entry point that starts the launcher
+14. internal/slashCommands, the one list of slash commands per scope (launcher, local session, remote session) and mode (Casual, Secure)
+15. internal/harnessSandbox, Secure Mode: the platform check, the bubblewrap profile, the staged view for the tools, review, merge and the staging history behind /revert and /rewind
+16. internal/harnessProxy, the network proxy, the per-workspace allow and deny lists, and the relay that runs inside the sandbox
+17. cmd/agent, the entry point that starts the launcher, or the network relay inside a sandbox
 
 ## Development
 
@@ -275,6 +435,12 @@ go vet ./...
 go test -race ./...
 golangci-lint run --config .github/golangci.yml ./...
 ```
+
+The Secure Mode tests run real sandboxes and skip where bubblewrap cannot
+run. TestRandomFlows checks random sequences of merges, reverts, redos,
+rewinds and discards against a model; soak it with more of them:
+OPTINE_FLOW_SEEDS=120 OPTINE_FLOW_STEPS=80 go test -run TestRandomFlows
+./internal/harnessSandbox/
 
 golangci-lint refuses to lint code that targets a newer Go than the one it
 was built with. If it reports that its Go version is lower than the targeted
@@ -299,16 +465,17 @@ Known limits:
 3. Saved tool output is only removed by /rewind
 4. Compaction keeps the newest 20% of your messages whatever their size, so
    one large recent run can take several compactions to fit
-5. Bash safety rests on the command classifier and your approvals; commands
-   do not yet run in an OS-level sandbox
+5. In Casual Mode, bash safety rests on the command classifier and your
+   approvals; Secure Mode (/sandb) adds the OS-level sandbox, on Linux only
+6. Secure Mode has no seccomp filter yet
 
 Planned next:
 
-1. A bash sandbox, the current focus
+1. Secure Mode hardening: a seccomp filter
 2. A compaction cutoff based on size rather than message count
 3. Hosted OpenAI and Anthropic providers (their /connect keys are stored
    today, but those loops are still under development)
-
+4. Multi model orchestration alongside task delegation. 
 ## License
 
 MIT. See LICENSE.

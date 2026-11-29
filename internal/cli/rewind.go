@@ -12,29 +12,26 @@ import (
 	"github.com/mattthew/optine/internal/tui"
 )
 
-// /rewind takes the conversation back to before one of the user's messages
-// in two steps. Picking the message cuts the view at once (openRewind); the
-// files and the saved history follow only when the next message is sent
-// (applyRewind), so leaving before then changes nothing.
+// /rewind takes the conversation back to before one of the user's messages,
+// and with it everything that message and the later ones changed: the files
+// their runs wrote, in Secure Mode the merges made since and the staged
+// changes, and the saved session. All of it happens as soon as the message
+// is picked.
 
 // pickRewind opens the rewind picker. It is a variable so tests can drive
 // /rewind without a live TUI.
 var pickRewind = tui.PickRewind
 
-// openRewind runs /rewind. pending is the message number an earlier /rewind
-// picked and has not applied yet (0 if none); only the messages before it are
-// still on screen, so only those are offered. It returns the message number
-// now pending and the result that redraws the TUI: the conversation up to the
-// picked message, with that message's text back in the input line.
-func openRewind(sess *harnessSession.Session, pending int) (int, tui.AgentResult) {
+// openRewind runs /rewind: the user picks a message and the rewind is
+// applied at once. It returns the result that redraws the TUI: the
+// conversation up to the picked message, a notice of what was put back, and
+// that message's text in the input line. A failed rewind changes nothing in
+// the history and redraws nothing.
+func openRewind(sess *harnessSession.Session, configDir string) tui.AgentResult {
 	turns := sess.UserTurns()
-	if pending > 0 && pending <= len(turns) {
-		turns = turns[:pending-1]
-	}
-
 	if len(turns) == 0 {
 		log.Println("No messages to rewind.")
-		return pending, tui.AgentResult{}
+		return tui.AgentResult{}
 	}
 
 	newestFirst := slices.Clone(turns)
@@ -42,22 +39,39 @@ func openRewind(sess *harnessSession.Session, pending int) (int, tui.AgentResult
 
 	turn, ok := pickRewind(newestFirst)
 	if !ok {
-		return pending, tui.AgentResult{}
+		return tui.AgentResult{}
 	}
 
-	lines := []string{
-		fmt.Sprintf("Rewound to before message #%d; its text is back in the prompt.", turn.Number),
-		"Files and the saved session are rewound when you send your next message.",
+	dropped := droppedCompactions(sess, turn.Number)
+	view := sess.TranscriptBefore(turn.Index)
+
+	restored, kept, err := applyRewind(sess, configDir, turn.Number)
+	if err != nil {
+		log.Printf("Rewind to before message #%d failed, so the conversation was left as it was: %v", turn.Number, err)
+		return tui.AgentResult{}
 	}
-	if dropped := droppedCompactions(sess, turn.Number); dropped != "" {
+
+	lines := []string{fmt.Sprintf("Rewound to before message #%d; its text is back in the prompt.", turn.Number)}
+	if len(restored) > 0 {
+		lines = append(lines, "Put back: "+strings.Join(restored, ", "))
+	} else {
+		lines = append(lines, "No files needed putting back.")
+	}
+	if sess.Secure {
+		lines = append(lines, fmt.Sprintf("Staged changes are as they were when message #%d started; merges made since are undone.", turn.Number))
+	}
+	if len(kept) > 0 {
+		lines = append(lines, "Kept your newer version of: "+strings.Join(kept, ", "))
+	}
+	if dropped != "" {
 		lines = append(lines, "This goes back past "+dropped+".")
 	}
 
-	messages := tui.TranscriptMessages(sess.TranscriptBefore(turn.Index))
+	messages := tui.TranscriptMessages(view)
 	messages = append(messages, tui.CommandMessage("/rewind", lines...))
 
 	// A message stored cut down comes back in full.
-	return turn.Number, tui.AgentResult{Messages: messages, Input: harnessCore.FullUserMessage(turn.Content)}
+	return tui.AgentResult{Messages: messages, Input: harnessCore.FullUserMessage(turn.Content)}
 }
 
 // droppedCompactions says which compactions a rewind to message number drops
@@ -83,59 +97,63 @@ func droppedCompactions(sess *harnessSession.Session, number int) string {
 	return fmt.Sprintf("%s dropped and %s", past, then)
 }
 
-// applyRewind makes the pending rewind to message number pending real, just
-// before the next message runs, and saves the shortened history so the
-// session file matches the restored files even if that run fails early. The
-// model's messages are cut from that history, so they follow by themselves.
-func applyRewind(sess *harnessSession.Session, configDir string, pending int) error {
-	messagesToRewind := len(sess.UserTurns()) - pending + 1
-	dropped := droppedCompactions(sess, pending)
+// applyRewind rewinds to before message number and saves the shortened
+// history, so the session file matches the restored files. The model's
+// messages are cut from that history, so they follow by themselves. It
+// returns the paths put back and, in Secure Mode, those kept because the
+// user changed them after a merge.
+func applyRewind(sess *harnessSession.Session, configDir string, number int) (restored, kept []string, err error) {
+	messagesToRewind := len(sess.UserTurns()) - number + 1
 
-	restored, err := rewindMessages(messagesToRewind, sess, sess.Directory, configDir)
+	restored, kept, err = rewindMessages(messagesToRewind, sess, sess.Directory, configDir)
 	if err != nil {
-		return err
+		return restored, kept, err
 	}
 
 	if err := harnessSession.Commit(sess); err != nil {
 		log.Printf("session %s: could not save the rewound history: %v", sess.UID, err)
 	}
 
-	if err := harnessCore.ForgetSavedToolOutputFrom(sess.UID, pending); err != nil {
+	if err := harnessCore.ForgetSavedToolOutputFrom(sess.UID, number); err != nil {
 		log.Printf("session %s: could not remove the saved tool output of the rewound messages: %v", sess.UID, err)
 	}
 
-	if len(restored) > 0 {
-		log.Printf("Rewound %d message(s); restored %s", messagesToRewind, strings.Join(restored, ", "))
-	} else {
-		log.Printf("Rewound %d message(s); no files needed restoring.", messagesToRewind)
-	}
-	if dropped != "" {
-		log.Printf("Went back past %s.", dropped)
-	}
-
-	return nil
+	return restored, kept, nil
 }
 
 // rewindMessages removes the last messagesToRewind user messages, and
 // everything that came after the first of them, from the history, and puts
 // back the files their runs changed. Files go first: if restoring them fails,
 // the history is still whole and the rewind can be tried again.
-func rewindMessages(messagesToRewind int, s *harnessSession.Session, workdir, configDir string) ([]string, error) {
+func rewindMessages(messagesToRewind int, s *harnessSession.Session, workdir, configDir string) (restored, kept []string, err error) {
 	turns := s.UserTurns()
 	if messagesToRewind <= 0 || messagesToRewind > len(turns) {
-		return nil, fmt.Errorf("cannot rewind %d of %d messages", messagesToRewind, len(turns))
+		return nil, nil, fmt.Errorf("cannot rewind %d of %d messages", messagesToRewind, len(turns))
 	}
 
 	cut := turns[len(turns)-messagesToRewind]
 
-	restored, err := rewindFiles(s, workdir, configDir, cut.Number)
-	if err != nil {
-		return restored, err
+	// Secure Mode: merges made since go back out of the workspace and the
+	// staged changes back to the start of that message. Casual runs before
+	// Secure Mode was turned on are restored below as usual.
+	if s.Secure {
+		restored, kept, err = rewindStaged(s, cut.Number)
+		if err != nil {
+			return restored, kept, fmt.Errorf("rewinding the staged changes: %w", err)
+		}
 	}
+
+	files, err := rewindFiles(s, workdir, configDir, cut.Number)
+	restored = append(restored, files...)
+	if err != nil {
+		return restored, kept, err
+	}
+	slices.Sort(restored)
+	restored = slices.Compact(restored)
 
 	s.RewindTo(cut)
 
-	return restored, nil
+	return restored, kept, nil
 }
 
 // rewindFiles undoes the runs of message number from and later, newest first,

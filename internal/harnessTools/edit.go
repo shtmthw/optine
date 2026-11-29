@@ -24,31 +24,31 @@ func appendContent(fileData, additionString string) string {
 }
 
 // writeAtomicReplace writes updated through a temp file, Sync, Chmod and Rename.
-func writeAtomicReplace(dir, realPath, updated string, mode os.FileMode) error {
+func writeAtomicReplace(dir, realPath, shownAs, updated string, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(dir, ".edit-*")
 	if err != nil {
-		return fmt.Errorf("edit_file %q: temp file: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: temp file: %w", shownAs, err)
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
 
 	if _, err := tmp.WriteString(updated); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("edit_file %q: writing temp: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: writing temp: %w", shownAs, err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("edit_file %q: syncing temp: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: syncing temp: %w", shownAs, err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
-		return fmt.Errorf("edit_file %q: chmod temp: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: chmod temp: %w", shownAs, err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("edit_file %q: closing temp: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: closing temp: %w", shownAs, err)
 	}
 	if err := os.Rename(tmpName, realPath); err != nil {
-		return fmt.Errorf("edit_file %q: replacing file: %w", realPath, err)
+		return fmt.Errorf("edit_file %q: replacing file: %w", shownAs, err)
 	}
 	return nil
 }
@@ -57,15 +57,23 @@ func writeAtomicReplace(dir, realPath, updated string, mode os.FileMode) error {
 // doAppend is true. The result is built only from what was actually read and
 // written; the model's description is never used as fact.
 func EditFile(realPath, oldString, newString string, doAppend bool) (string, error) {
-	dir := filepath.Dir(realPath)
-	base := filepath.Base(realPath)
-
 	// Lock a sidecar file, not realPath: the atomic rename would leave a lock
 	// on the old inode. All read-modify-write work runs under LOCK_EX.
-	lockPath := filepath.Join(dir, "."+base+".lock")
+	lockPath := filepath.Join(filepath.Dir(realPath), "."+filepath.Base(realPath)+".lock")
+
+	return EditFileAs(realPath, realPath, lockPath, oldString, newString, doAppend)
+}
+
+// EditFileAs is EditFile changing realPath but naming it shownAs in the
+// result and in errors, locking lockPath. Secure Mode edits the staged copy
+// this way, with the lock outside the staging dir so it never shows up as a
+// staged file.
+func EditFileAs(realPath, shownAs, lockPath, oldString, newString string, doAppend bool) (string, error) {
+	dir := filepath.Dir(realPath)
+
 	lockedfile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("edit_file %q: lock file: %w", realPath, err)
+		return "", fmt.Errorf("edit_file %q: lock file: %w", shownAs, err)
 	}
 	acquired := false
 	deadline := time.Now().Add(editLockTimeout)
@@ -84,9 +92,9 @@ func EditFile(realPath, oldString, newString string, doAppend bool) (string, err
 	if !acquired {
 		_ = lockedfile.Close()
 		if flockErr != nil {
-			return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry: %v", realPath, flockErr)
+			return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry: %v", shownAs, flockErr)
 		}
-		return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry", realPath)
+		return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry", shownAs)
 	}
 	defer func() {
 		_ = syscall.Flock(int(lockedfile.Fd()), syscall.LOCK_UN)
@@ -95,14 +103,14 @@ func EditFile(realPath, oldString, newString string, doAppend bool) (string, err
 
 	data, err := os.ReadFile(realPath)
 	if err != nil {
-		return "", fmt.Errorf("edit_file %q: reading: %w", realPath, err)
+		return "", fmt.Errorf("edit_file %q: reading: %w", shownAs, err)
 	}
 
 	content := string(data)
 
 	info, err := os.Stat(realPath)
 	if err != nil {
-		return "", fmt.Errorf("edit_file %q: stat: %w", realPath, err)
+		return "", fmt.Errorf("edit_file %q: stat: %w", shownAs, err)
 	}
 
 	if doAppend {
@@ -114,18 +122,18 @@ func EditFile(realPath, oldString, newString string, doAppend bool) (string, err
 		if content != "" && !strings.HasSuffix(content, "\n") {
 			startLine = countEditLines(content)
 		}
-		if err := writeAtomicReplace(dir, realPath, updated, info.Mode()); err != nil {
+		if err := writeAtomicReplace(dir, realPath, shownAs, updated, info.Mode()); err != nil {
 			return "", err
 		}
-		return FormatEditResult(realPath, dir, base, startLine, startLine, newLines, len(data), len(updated), "", newString), nil
+		return FormatEditResult(shownAs, filepath.Dir(shownAs), filepath.Base(shownAs), startLine, startLine, newLines, len(data), len(updated), "", newString), nil
 	}
 
 	count := strings.Count(content, oldString)
 	if count == 0 {
-		return "", fmt.Errorf("edit_file %q: old_string not found, re-read the file and copy the exact text", realPath)
+		return "", fmt.Errorf("edit_file %q: old_string not found, re-read the file and copy the exact text", shownAs)
 	}
 	if count > 1 {
-		return "", fmt.Errorf("edit_file %q: old_string matches %d times, add more surrounding context so it matches exactly once", realPath, count)
+		return "", fmt.Errorf("edit_file %q: old_string matches %d times, add more surrounding context so it matches exactly once", shownAs, count)
 	}
 
 	offset := strings.Index(content, oldString)
@@ -136,11 +144,11 @@ func EditFile(realPath, oldString, newString string, doAppend bool) (string, err
 
 	updated := content[:offset] + newString + content[offset+len(oldString):]
 
-	if err := writeAtomicReplace(dir, realPath, updated, info.Mode()); err != nil {
+	if err := writeAtomicReplace(dir, realPath, shownAs, updated, info.Mode()); err != nil {
 		return "", err
 	}
 
-	return FormatEditResult(realPath, dir, base, startLine, endLine, newLines, len(data), len(updated), oldString, newString), nil
+	return FormatEditResult(shownAs, filepath.Dir(shownAs), filepath.Base(shownAs), startLine, endLine, newLines, len(data), len(updated), oldString, newString), nil
 }
 
 // FormatEditResult builds the deterministic EDIT_OK reply.

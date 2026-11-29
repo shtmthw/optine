@@ -90,5 +90,5 @@ func restoreLatestRun(sess *harnessSession.Session, configDir string, isRedo boo
 	}
 
 	// Tell the model, so it does not assume its edits are still there.
-	sess.AppendNote("User has:\n" + messageString.String())
+	tellModel(sess, "User has:\n"+messageString.String())
 }

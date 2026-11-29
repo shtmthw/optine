@@ -16,9 +16,9 @@ import (
 	"github.com/mattthew/optine/internal/dataTypes"
 	"github.com/mattthew/optine/internal/harnessCore"
 	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/mattthew/optine/internal/harnessSandbox"
 	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/mattthew/optine/internal/provider"
-	"github.com/mattthew/optine/internal/slashCommands"
 	"github.com/mattthew/optine/internal/tui"
 )
 
@@ -179,19 +179,21 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		return err
 	}
 
-	// /local sessions stay on local models, so they get a different /model
-	// and /resume than /remote ones. A resumed session keeps the mode it was
-	// saved with, whatever the caller passed.
-	scope := slashCommands.RemoteSession
-	if sess.LocalOnly {
-		scope = slashCommands.LocalSession
-	}
-
 	// A compaction that no longer matches the history would send the model
 	// half a conversation, so such a session is refused.
 	if err := sess.ValidateCompaction(); err != nil {
 		return err
 	}
+
+	// A session in Secure Mode never runs without its sandbox.
+	if err := activateSecure(sess); err != nil {
+		return fmt.Errorf("session %s is in Secure Mode, which cannot start here, so it was not opened: %w", sess.UID, err)
+	}
+	defer func() {
+		harnessSandbox.Deactivate()
+		setSecure(-1)
+		clearDecisions()
+	}()
 
 	var initialMessages []tui.Message
 	if strings.TrimSpace(sessionUidfromCli) != "" {
@@ -212,14 +214,11 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 
 	configDir := filepath.Dir(harnessPermissions.AuthPath)
 
-	// pendingRewind is the message number /rewind picked (0 if none). The view
-	// is already cut there; the files and the saved history are rewound
-	// before the next message runs.
-	pendingRewind := 0
 	JustCompacted := false
 
 	agent := func(ctx context.Context, modelProvider string, modelName string, msg string, r *bufio.Reader) (tui.AgentResult, error) {
 		msg = strings.TrimSpace(msg)
+		promptReader = r
 
 		if msg == "/model" {
 			modelProviders := make(map[string]string)
@@ -345,8 +344,17 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 			}
 			// Same model, so the same support.
 			newSess.EffortSupport = sess.EffortSupport
+
+			// Secure Mode stays on: /new is no way to turn it off.
+			if sess.Secure {
+				newSess.Secure, newSess.SecureFrom = true, 1
+				if err := activateSecure(newSess); err != nil {
+					log.Printf("no new session: its Secure Mode sandbox cannot start: %v", err)
+					return tui.AgentResult{}, nil
+				}
+			}
+			clearDecisions()
 			sess = newSess
-			pendingRewind = 0
 			JustCompacted = false
 			notifyModelChanged(sess.Provider, sess.Model, sess.UID)
 
@@ -377,8 +385,24 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 				return tui.AgentResult{}, nil
 			}
 
+			// Secure Mode stays on: a Casual session opened from a Secure one
+			// is switched to Secure Mode too. A Secure one never opens without
+			// its sandbox.
+			if sess.Secure && !next.Secure {
+				next.Secure, next.SecureFrom = true, next.TotalUserMessages+1
+			}
+			if err := activateSecure(next); err != nil {
+				log.Printf("cannot resume session %s: its Secure Mode sandbox cannot start: %v", next.UID, err)
+				if harnessSession.OnActiveSession != nil {
+					harnessSession.OnActiveSession(sess.UID)
+				}
+				notifyModelChanged(sess.Provider, sess.Model, sess.UID)
+				return tui.AgentResult{}, nil
+			}
+			clearDecisions()
+			notifyCommands(sessionCommands(next))
+
 			sess = next
-			pendingRewind = 0
 			JustCompacted = false
 
 			agentConf.Provider = sess.Provider
@@ -400,15 +424,38 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		// Only the latest message's files are reverted or redone; multi-message
 		// reversion and transcript undo are not handled here.
 		if msg == "/revert" || msg == "/redo" {
-			restoreLatestRun(sess, configDir, msg == "/redo")
+			if sess.Secure {
+				secureRestore(sess, r, msg == "/redo")
+			} else {
+				restoreLatestRun(sess, configDir, msg == "/redo")
+			}
 			return tui.AgentResult{}, nil
 		}
 
-		// The picker cuts the view at once; the rewind itself waits for the
-		// next message (see rewind.go).
+		switch msg {
+		case "/sandb":
+			runSandb(sess)
+			return tui.AgentResult{}, nil
+		case "/review":
+			runReview(ctx, sess, r)
+			return tui.AgentResult{}, nil
+		case "/merge":
+			runMerge(ctx, sess, r)
+			return tui.AgentResult{}, nil
+		case "/discard":
+			runDiscard(sess, r)
+			return tui.AgentResult{}, nil
+		case "/network":
+			runNetwork(sess)
+			return tui.AgentResult{}, nil
+		}
+
+		// Picking a message rewinds everything at once (see rewind.go).
 		if msg == "/rewind" {
-			var result tui.AgentResult
-			pendingRewind, result = openRewind(sess, pendingRewind)
+			result := openRewind(sess, configDir)
+			if result.Messages != nil {
+				JustCompacted = false // what the rewind left has not just been compacted
+			}
 			return result, nil
 		}
 
@@ -424,13 +471,6 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 				return tui.AgentResult{}, nil
 
 			}
-			// The history still holds the messages the pending rewind takes
-			// off screen, so a summary now could cover them; the rewind would
-			// then drop it on the next message.
-			if pendingRewind > 0 {
-				log.Println("Can not compact while a /rewind is waiting for your next message; send it first, then /compact.")
-				return tui.AgentResult{}, nil
-			}
 			err := compactSession(sess, agentConf.Provider, agentConf.Model, ctx, &JustCompacted)
 			if err != nil {
 				return logErrResult(err)
@@ -445,14 +485,6 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 			return tui.AgentResult{}, nil
 		}
 
-		if pendingRewind > 0 {
-			if err := applyRewind(sess, configDir, pendingRewind); err != nil {
-				return tui.AgentResult{}, fmt.Errorf("rewind failed, so the message was not sent; send it again to retry, or /resume to drop the rewind: %w", err)
-			}
-			pendingRewind = 0
-			// What the rewind left has not just been compacted.
-			JustCompacted = false
-		}
 		ans, err := sess.NearlyFull()
 		if err != nil {
 			return logErrResult(err)
@@ -477,12 +509,15 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		}
 
 		answer, err := harnessCore.AgentLoop(ctx, sess, agentConf, msg, r, compactMidRun)
+		if sb := harnessSandbox.Active(); sess.Secure && sb != nil {
+			setSecure(sb.Count())
+		}
 
 		JustCompacted = midRunCompacted
 		return tui.AgentResult{Response: answer}, err
 	}
 
-	if err := tui.Run(agentConf.Provider, agentConf.Model, CWD, sess.UID, headerEffort(sess), initialMessages, slashCommands.For(scope), agent); err != nil {
+	if err := tui.Run(agentConf.Provider, agentConf.Model, CWD, sess.UID, headerEffort(sess), initialMessages, sessionCommands(sess), agent); err != nil {
 		if errors.Is(err, tui.ErrQuit) {
 			return err
 		}

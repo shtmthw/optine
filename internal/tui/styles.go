@@ -48,6 +48,11 @@ var (
 	noticeStyle = lipgloss.NewStyle().Italic(true).Foreground(colorYellow)
 
 	approvalStyle = lipgloss.NewStyle().Bold(true)
+	// selectionStyle is text selected with the mouse.
+	selectionStyle = lipgloss.NewStyle().Reverse(true)
+	// reviewRuleStyle is the white rule across the screen that sets the
+	// review's list apart from the conversation.
+	reviewRuleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("255"))
 	// selectedStyle is a purple button: approval choices and the picker's
 	// selected row.
 	selectedStyle    = lipgloss.NewStyle().Bold(true).Foreground(colorWhite).Background(colorAccent).Padding(0, 1)

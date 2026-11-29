@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattthew/optine/internal/dataTypes"
 	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/mattthew/optine/internal/harnessSandbox"
 	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/mattthew/optine/internal/harnessSnapshotter"
 )
@@ -36,16 +37,31 @@ func AgentLoop(ctx context.Context, sess *harnessSession.Session, agentConfig da
 	// disk and never re-detects git, so both captures must use the same choice.
 	useGit := sess.GitStatus
 
+	// In Secure Mode the agent never writes the workspace, so it is not
+	// snapshotted per run; the staged changes are, for /rewind. A session in
+	// Secure Mode never runs without its sandbox.
+	if sess.Secure {
+		sb := harnessSandbox.Active()
+		if sb == nil || sb.Session != sess.UID {
+			return "", errors.New("secure mode is on for this session but its sandbox is not running; nothing was run")
+		}
+		if err := sb.SnapshotStaged(userMessageCount); err != nil {
+			log.Printf("Staged snapshot %s: %v", sess.UID, err)
+			return "", err
+		}
+	}
+
 	// takes a snapshot of the filesystem before running the userMessage thru the agent
 
 	snapshotID := fmt.Sprintf("%s-before-%d", sess.UID, userMessageCount)
-	switch useGit {
-	case true:
+	switch {
+	case sess.Secure:
+	case useGit:
 		if err := harnessSnapshotter.GitTrack(sess.Directory, filepath.Join(configDir, "gitBasedSnapshots"), snapshotID); err != nil {
 			log.Printf("Git tracking %s: %v", sess.UID, err)
 			return "", err
 		}
-	case false:
+	default:
 		if err := harnessSnapshotter.Track(sess.Directory, filepath.Join(configDir, "nonGitBasedSnapshots"), snapshotID); err != nil {
 			log.Printf("File tracking %s: %v", sess.UID, err)
 			return "", err
@@ -91,13 +107,14 @@ func AgentLoop(ctx context.Context, sess *harnessSession.Session, agentConfig da
 
 	snapshotIDAfter := fmt.Sprintf("%s-after-%d", sess.UID, userMessageCount)
 
-	switch useGit {
-	case true:
+	switch {
+	case sess.Secure:
+	case useGit:
 		if err := harnessSnapshotter.GitTrack(sess.Directory, filepath.Join(configDir, "gitBasedSnapshots"), snapshotIDAfter); err != nil {
 			log.Printf("Git tracking %s: %v", sess.UID, err)
 			return "", err
 		}
-	case false:
+	default:
 		if err := harnessSnapshotter.Track(sess.Directory, filepath.Join(configDir, "nonGitBasedSnapshots"), snapshotIDAfter); err != nil {
 			log.Printf("File tracking %s: %v", sess.UID, err)
 			return "", err

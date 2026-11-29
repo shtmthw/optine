@@ -144,17 +144,9 @@ func scan(workdir, storeDir string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(data)
-		hash := hex.EncodeToString(sum[:])
-
-		blob := filepath.Join(storeDir, "objects", hash)
-		if _, err := os.Stat(blob); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			if err := writeAtomic(blob, data, 0o600); err != nil {
-				return err
-			}
+		hash, err := PutObject(storeDir, data)
+		if err != nil {
+			return err
 		}
 
 		rel, err := filepath.Rel(root, path)
@@ -224,4 +216,42 @@ func writeAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// PutObject stores data under its SHA-256 in storeDir/objects, once, and
+// returns the hash. Snapshots that share content share the object.
+func PutObject(storeDir string, data []byte) (string, error) {
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+
+	blob := filepath.Join(storeDir, "objects", hash)
+	if _, err := os.Stat(blob); err == nil {
+		return hash, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	return hash, writeAtomic(blob, data, 0o600)
+}
+
+// GetObject reads the object PutObject stored under hash.
+func GetObject(storeDir, hash string) ([]byte, error) {
+	if hash == "" || hash != filepath.Base(hash) {
+		return nil, fmt.Errorf("snapshot: bad object id %q", hash)
+	}
+
+	return os.ReadFile(filepath.Join(storeDir, "objects", hash))
+}
+
+// WriteAtomic writes path through a temp file and rename. An existing target
+// keeps its permission bits; a new one gets defaultPerm. Missing parents are
+// created 0700, so callers writing into a project tree create them first.
+func WriteAtomic(path string, data []byte, defaultPerm os.FileMode) error {
+	return writeAtomic(path, data, defaultPerm)
+}
+
+// SkipsDir reports whether a directory with this name is generated or
+// dependency output that snapshots skip (node_modules, build, .cache ...).
+func SkipsDir(name string) bool {
+	return skipDirs[name]
 }

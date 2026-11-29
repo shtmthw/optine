@@ -2,6 +2,7 @@ package slashCommands
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +113,40 @@ func TestMatch(t *testing.T) {
 		if got := Match(commands, input); len(got) != 0 {
 			t.Fatalf("Match(%q) = %v, want nothing", input, names(got))
 		}
+	}
+}
+
+// Secure Mode swaps the mode switches for the review commands and gives
+// /revert and /redo their merge meaning; the launcher never changes.
+func TestSecureModeCommands(t *testing.T) {
+	for _, scope := range []Scope{LocalSession, RemoteSession} {
+		casual := names(ForMode(scope, false))
+		secure := names(ForMode(scope, true))
+
+		for _, name := range []string{"/sandb", "/network"} {
+			if !slices.Contains(casual, name) || slices.Contains(secure, name) {
+				t.Fatalf("%s belongs to Casual Mode only: casual %v secure %v", name, casual, secure)
+			}
+		}
+		for _, name := range []string{"/review", "/merge", "/discard"} {
+			if slices.Contains(casual, name) || !slices.Contains(secure, name) {
+				t.Fatalf("%s belongs to Secure Mode only: casual %v secure %v", name, casual, secure)
+			}
+		}
+		for _, name := range []string{"/revert", "/redo", "/rewind", "/help", "/quit"} {
+			if !slices.Contains(secure, name) {
+				t.Fatalf("secure sessions lack %s", name)
+			}
+		}
+
+		c, _ := Lookup(ForMode(scope, false), "/revert")
+		s, _ := Lookup(ForMode(scope, true), "/revert")
+		if c.Description == s.Description || !strings.Contains(s.Description, "merge") {
+			t.Fatalf("secure /revert should describe undoing a merge: %q", s.Description)
+		}
+	}
+
+	if !slices.Equal(names(ForMode(Launcher, true)), names(For(Launcher))) {
+		t.Fatal("the launcher has no Secure Mode commands")
 	}
 }

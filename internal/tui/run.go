@@ -49,6 +49,7 @@ func Run(provider string, modelName string, workdir string, sessionUID string, e
 
 	model := New(ctx, provider, modelName, workdir, resume, agent, reader, approvalCh)
 	model.palette.commands = commands
+	model.secureStaged = currentSecure()
 	// Show the session's UID from the first frame; a resumed session already
 	// has one before any message is sent.
 	model.sessionUID = sessionUID
@@ -123,7 +124,7 @@ type approvalListener struct {
 }
 
 func (a approvalListener) ApprovalRequested() {
-	a.p.Send(approvalRequestedMsg{})
+	a.p.Send(approvalRequestedMsg{question: approval.Question(), choices: approval.Choices()})
 }
 
 // tuiLogSink forwards log lines into the Bubble Tea program as messages
@@ -284,6 +285,28 @@ func PickEffort(choices []EffortChoice) (string, bool) {
 	}
 
 	selected := pick(pickerOpenMsg{kind: pickerEffort, choices: levels, labels: labels, current: current})
+
+	return selected, selected != ""
+}
+
+// PickOption opens a picker over labelled choices with its own header, and
+// blocks until the user picks one or cancels. It returns the picked Level.
+func PickOption(header string, choices []EffortChoice) (string, bool) {
+	if len(choices) == 0 {
+		return "", false
+	}
+
+	levels := make([]string, len(choices))
+	labels := make([]string, len(choices))
+	current := ""
+	for i, c := range choices {
+		levels[i], labels[i] = c.Level, c.Label
+		if c.Current {
+			current = c.Level
+		}
+	}
+
+	selected := pick(pickerOpenMsg{kind: pickerOption, header: header, choices: levels, labels: labels, current: current})
 
 	return selected, selected != ""
 }

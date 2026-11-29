@@ -67,7 +67,7 @@ func DefaultAuditPath() (string, error) {
 }
 
 // NewBashSession resolves the workspace root from rootArg, or from the current
-// directory when rootArg is empty. It is called once by BashTool.
+// directory when rootArg is empty.
 func NewBashSession(rootArg, auditPath string) (*BashSession, error) {
 	if rootArg == "" {
 		wd, err := os.Getwd()
@@ -113,6 +113,9 @@ func PolicyForAction(a Action, root string) (Decision, string) {
 	for _, p := range a.Paths {
 		if IsSensitive(p.Path) {
 			return Deny, "touches a sensitive path: " + p.Path
+		}
+		if p.Mode&(Write|Delete) != 0 && IsProtected(p.Path) {
+			return Deny, "writes optine's own state (network allowlist or sandbox staging): " + p.Path
 		}
 	}
 
@@ -256,12 +259,20 @@ func ExecBash(command, dir string, timeout time.Duration) (string, int) {
 // ExecBashContext is ExecBash bound to parent: cancelling parent (a user
 // interrupt) kills the whole process group, the same way the timeout does.
 func ExecBashContext(parentCtx context.Context, command, dir string, timeout time.Duration) (string, int) {
+	return ExecContext(parentCtx, []string{"bash", "-c", command}, dir, CleanEnv(), timeout)
+}
+
+// ExecContext runs argv the way ExecBashContext runs bash: in dir, with env
+// and no stdin, killed as a process group on timeout or when parent is
+// cancelled, with stdout and stderr capped together at MaxOutput. Secure Mode
+// passes the bwrap command line here, so both modes share one exec path.
+func ExecContext(parentCtx context.Context, argv []string, dir string, env []string, timeout time.Duration) (string, int) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "bash", "-c", command)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
-	cmd.Env = CleanEnv()
+	cmd.Env = env
 	cmd.Stdin = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
@@ -279,8 +290,10 @@ func ExecBashContext(parentCtx context.Context, command, dir string, timeout tim
 	}
 	pw.Close()
 
-	// A background process that escapes the process group can keep this pipe
-	// open past the timeout. Only a real sandbox fixes that.
+	// In Casual Mode a background process that escapes the process group can
+	// keep this pipe open past the timeout. In Secure Mode bwrap runs with its
+	// own pid namespace and --die-with-parent, so killing bwrap takes every
+	// process of the command down with it.
 	buf, _ := io.ReadAll(io.LimitReader(pr, MaxOutput+1))
 	truncated := len(buf) > MaxOutput
 	if truncated {

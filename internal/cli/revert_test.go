@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mattthew/optine/internal/harnessSession"
@@ -194,5 +195,25 @@ func TestRestoreLatestRunRevertThenRedo(t *testing.T) {
 				t.Fatalf("after /redo: keep=%q created=%q", read("keep.txt"), read("created.txt"))
 			}
 		})
+	}
+}
+
+// The Casual /revert note is saved as it is made too.
+func TestRevertNoteSurvivesQuitting(t *testing.T) {
+	freshAuth(t)
+	f := newRewindFixture(t, false)
+	f.write("a.txt", "a0\n")
+	f.run("one", func() { f.write("a.txt", "a1\n") })
+	f.sess.RunCount = 1
+
+	restoreLatestRun(f.sess, f.configDir, false)
+
+	saved, err := harnessSession.Load(f.sess.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := saved.Messages[len(saved.Messages)-1]
+	if last.Kind != harnessSession.KindNote || !strings.Contains(last.Content, "Reverted: a.txt") {
+		t.Fatalf("the saved session lacks the revert note: %+v", last)
 	}
 }

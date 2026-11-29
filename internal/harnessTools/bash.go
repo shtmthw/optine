@@ -11,7 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mattthew/optine/internal/approval"
 	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/mattthew/optine/internal/harnessProxy"
+	"github.com/mattthew/optine/internal/harnessSandbox"
 )
 
 var (
@@ -34,6 +37,9 @@ func BashToolCall(ctx context.Context, raw json.RawMessage, reader *bufio.Reader
 			return
 		}
 		TheSession, SessionErr = harnessPermissions.NewBashSession("", auditPath)
+		if SessionErr == nil {
+			harnessProxy.SetWorkspace(TheSession.Root)
+		}
 	})
 	if SessionErr != nil {
 		return harnessPermissions.BashOutcome{Text: "bash is unavailable: " + SessionErr.Error()}
@@ -48,8 +54,19 @@ func bashTool(ctx context.Context, s *harnessPermissions.BashSession, raw json.R
 			`invalid arguments: %v. expected {"command": string, "description": string (optional), "timeout_ms": int (optional)}`, err)}
 	}
 
+	// In Secure Mode the policy sees what the sandbox sees: the staged
+	// changes over the workspace. A sandbox for another workspace never runs.
+	sb := harnessSandbox.Active()
+	fsys := harnessPermissions.HostFS
+	if sb != nil {
+		if sb.Root != s.Root {
+			return harnessPermissions.BashOutcome{Text: fmt.Sprintf("not run: the Secure Mode sandbox is for %s, not %s", sb.Root, s.Root)}
+		}
+		fsys = sb.FS()
+	}
+
 	// Classify; an error means the command cannot be analyzed and is denied.
-	actions, err := harnessPermissions.ClassifyCommand(args.Command, s.Root)
+	actions, err := harnessPermissions.ClassifyCommandIn(fsys, args.Command, s.Root)
 	if err != nil {
 		harnessPermissions.WriteAudit(s.AuditPath, harnessPermissions.AuditRecord{Command: args.Command, Dir: s.Root, Decision: "deny", By: "policy", Reason: err.Error()})
 		return harnessPermissions.BashOutcome{
@@ -104,10 +121,80 @@ func bashTool(ctx context.Context, s *harnessPermissions.BashSession, raw json.R
 	if args.TimeoutMs > 0 {
 		timeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, harnessPermissions.MaxTimeout)
 	}
-	text, code := harnessPermissions.ExecBashContext(ctx, args.Command, s.Root, timeout)
+	text, code := execBash(ctx, sb, s.Root, args.Command, timeout, reader)
 
 	harnessPermissions.WriteAudit(s.AuditPath, harnessPermissions.AuditRecord{Command: args.Command, Dir: s.Root, Decision: "exit_after_execution", ExitCode: &code})
 	return harnessPermissions.BashOutcome{Text: text}
+}
+
+// execBash runs command through the network proxy: in the sandbox when sb is
+// set (the proxy is then its only way out), otherwise directly with the proxy
+// variables set, which tools may ignore. Unknown hosts are asked about while
+// the command runs.
+func execBash(ctx context.Context, sb *harnessSandbox.Sandbox, root, command string, timeout time.Duration, reader *bufio.Reader) (string, int) {
+	release := harnessProxy.Attend(func(hostport string, secure bool) harnessProxy.Answer {
+		return askNetwork(reader, hostport, secure)
+	})
+	defer release()
+
+	if sb != nil {
+		return sb.Exec(ctx, command, timeout)
+	}
+
+	env := harnessPermissions.CleanEnv()
+	note := ""
+	if proxyURL, err := harnessProxy.CasualURL(); err == nil {
+		env = append(env, harnessProxy.Env(proxyURL)...)
+	} else {
+		note = "\n[network proxy unavailable, ran without it: " + err.Error() + "]"
+	}
+
+	text, code := harnessPermissions.ExecContext(ctx, []string{"bash", "-c", command}, root, env, timeout)
+	return text + note, code
+}
+
+// secureNetworkChoices are the buttons of a Secure Mode network prompt.
+// Casual Mode keeps the usual once / always (this session) / no prompt.
+var secureNetworkChoices = []approval.Choice{
+	{Key: "y", Label: "[y] once"},
+	{Key: "s", Label: "[s] session"},
+	{Key: "a", Label: "[a] always"},
+	{Key: "n", Label: "[N] no"},
+}
+
+// askNetwork asks whether bash may reach hostport. A failed prompt is a no.
+func askNetwork(reader *bufio.Reader, hostport string, secure bool) harnessProxy.Answer {
+	args := map[string]any{"connect": hostport}
+
+	if !secure {
+		ans, err := harnessPermissions.AskFunc("network", reader, args,
+			"bash wants to reach "+hostport+" through optine's proxy. In Casual Mode only tools that honour proxy settings come through here; /network can allow every domain for this session.")
+		switch {
+		case err != nil:
+			return harnessProxy.Deny
+		case ans == harnessPermissions.Once:
+			return harnessProxy.Once
+		case ans == harnessPermissions.Remember:
+			return harnessProxy.Session
+		}
+		return harnessProxy.Deny
+	}
+
+	key, err := harnessPermissions.AskToolChoice("network", reader, args,
+		"sandboxed bash wants to reach "+hostport+". In Secure Mode this proxy is its only way out. session = until optine exits, always = saved for this workspace.", secureNetworkChoices)
+	if err != nil {
+		return harnessProxy.Deny
+	}
+	switch key {
+	case "y":
+		return harnessProxy.Once
+	case "s":
+		return harnessProxy.Session
+	case "a":
+		return harnessProxy.Always
+	}
+
+	return harnessProxy.Deny
 }
 
 // decodeBashArgs parses the tool call arguments.

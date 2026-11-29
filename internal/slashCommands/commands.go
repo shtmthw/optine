@@ -39,9 +39,49 @@ var (
 	effort      = Command{Name: "/effort", Description: "Set how hard the model reasons, on models that support it"}
 	compact     = Command{Name: "/compact", Description: "Summarise the older part of the conversation to free up context"}
 	sessionQuit = Command{Name: "/quit", Aliases: []string{"/exit", "/q"}, Description: "Exit optine; ctrl+c returns to the launcher instead"}
+
+	// Casual Mode only.
+	sandb   = Command{Name: "/sandb", Description: "Turn on Secure Mode: sandboxed bash, every change staged for your review (stays on)"}
+	network = Command{Name: "/network", Description: "Ask about each web domain bash reaches, or allow them all (Casual Mode)"}
+
+	// Secure Mode only.
+	review     = Command{Name: "/review", Description: "Review the staged changes against your current files; accept or reject each"}
+	merge      = Command{Name: "/merge", Description: "Write the accepted changes into your files (reviews first if nothing is decided)"}
+	discard    = Command{Name: "/discard", Description: "Throw away every staged change, after you confirm"}
+	secureUndo = Command{Name: "/revert", Description: "Undo the latest merge; its changes go back to staging for review"}
+	secureRedo = Command{Name: "/redo", Description: "Apply the merge the last /revert undid again"}
 )
 
-// For returns the commands available in scope, in display order.
+// ForMode returns the commands of a session in scope, in display order:
+// Casual Mode offers /sandb and /network, Secure Mode offers /review, /merge
+// and /discard, and its /revert and /redo work on merges instead of runs.
+// Outside a session secure is ignored.
+func ForMode(scope Scope, secure bool) []Command {
+	commands := For(scope)
+	if !secure || scope == Launcher {
+		return commands
+	}
+
+	out := make([]Command, 0, len(commands)+1)
+	for _, c := range commands {
+		switch c.Name {
+		case sandb.Name, network.Name:
+		case "/revert":
+			out = append(out, secureUndo)
+		case "/redo":
+			out = append(out, secureRedo)
+		case rewind.Name:
+			out = append(out, c, review, merge, discard)
+		default:
+			out = append(out, c)
+		}
+	}
+
+	return out
+}
+
+// For returns the commands available in scope, in display order. In a
+// session these are Casual Mode's; see ForMode.
 func For(scope Scope) []Command {
 	switch scope {
 	case LocalSession:
@@ -54,6 +94,7 @@ func For(scope Scope) []Command {
 			rewind,
 			effort,
 			compact,
+			sandb, network,
 			help, funfact, sessionQuit,
 		}
 
@@ -67,6 +108,7 @@ func For(scope Scope) []Command {
 			rewind,
 			effort,
 			compact,
+			sandb, network,
 			help, funfact, sessionQuit,
 		}
 

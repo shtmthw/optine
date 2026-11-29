@@ -12,6 +12,7 @@ import (
 
 	"github.com/mattthew/optine/internal/dataTypes"
 	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/mattthew/optine/internal/harnessSandbox"
 	"github.com/mattthew/optine/internal/harnessTools"
 )
 
@@ -54,6 +55,12 @@ func Dispatch(ctx context.Context, reader *bufio.Reader, call *dataTypes.NativeL
 		if err != nil {
 			return "", err
 		}
+		if sb := harnessSandbox.Active(); sb != nil {
+			if mem, ok := casualMemory(modelPath(call)); ok {
+				return harnessTools.ReadFile(mem, startLine, endLine)
+			}
+			return secureRead(sb, reader, call, startLine, endLine)
+		}
 
 		realPath, err := harnessPermissions.ReadFilePolicy(call.Arguments, reader)
 
@@ -66,6 +73,12 @@ func Dispatch(ctx context.Context, reader *bufio.Reader, call *dataTypes.NativeL
 		// Policy resolves and approves the target; execution performs one
 		// exact replacement (or a byte-for-byte append).
 		doAppend := harnessPermissions.EditAppendFlag(call.Arguments)
+		if sb := harnessSandbox.Active(); sb != nil {
+			if mem, ok := casualMemory(modelPath(call)); ok {
+				return editCasualMemory(ctx, mem, call, doAppend)
+			}
+			return secureEdit(ctx, sb, reader, call, doAppend)
+		}
 		realPath, oldString, newString, err := harnessPermissions.EditFilePolicy(call.Arguments, reader, doAppend)
 		if err != nil {
 			auditFileTool("edit_file", call.Arguments, "", "", "deny", fileDenyBy(err), err.Error())
@@ -85,6 +98,9 @@ func Dispatch(ctx context.Context, reader *bufio.Reader, call *dataTypes.NativeL
 		return info, nil
 
 	case "write_file":
+		if sb := harnessSandbox.Active(); sb != nil {
+			return secureWrite(ctx, sb, reader, call)
+		}
 		// Policy resolves and approves a create-only target.
 		realPath, content, err := harnessPermissions.WriteFilePolicy(call.Arguments, reader)
 		if err != nil {
