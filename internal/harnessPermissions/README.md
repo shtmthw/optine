@@ -1,0 +1,104 @@
+# Approvals and the safety model
+
+[← back to the main README](../../README.md)
+
+`internal/harnessPermissions` decides what the model may do without asking.
+It parses every bash command, applies the path policies of the file tools,
+asks you when a person has to decide, and writes the audit log. This is the
+safety model of Casual Mode, the default. [Secure Mode](../harnessSandbox/README.md)
+adds an OS-level sandbox on top of it.
+
+![An approval prompt for python3 -m unittest, with the classifier's reason and the once, always and no buttons](../../screenshots/session-fix-and-test.png)
+
+## The bash classifier
+
+The workspace root is set once at startup from your working directory; the
+model never chooses it. Every bash command is parsed (with `mvdan.cc/sh`)
+into a list of actions. Each action has the paths it touches, resolved with
+symlinks followed and `cd` tracked through the command line, and a set of
+classes:
+
+| Class | Examples | Without a prompt? |
+| --- | --- | --- |
+| read | `ls`, `cat`, `grep`, `find`, `diff` | yes, inside the workspace and approved directories |
+| write | `mkdir`, `touch`, `cp`, redirects like `> file` | yes, inside the workspace and approved directories |
+| delete | `rm`, `rmdir`, `mv` | never: always asks |
+| network | `curl`, `wget` | never: always asks, and the [proxy](../harnessProxy/README.md) decides per host |
+| exec | any other program, such as `python3`, `go test` or `npm` | never: always asks, because what a program does cannot be known in advance |
+
+A command the parser cannot fully analyze is denied: command substitution,
+backticks, variables, loops, subshells, heredocs, background jobs and brace
+expansion. Sensitive paths are refused outright (see below).
+
+The approval prompt shows the exact command and arguments, the model's
+description, and the classifier's reason, for example *"asked because it runs
+a program whose effects can't be checked … `python3 -m unittest [exec]`"* or
+*"asked because it touches /, outside approved directories"*.
+
+## Answering a prompt
+
+| Answer | Effect |
+| --- | --- |
+| `y` (once) | Allow this one call |
+| `a` (always) | bash: allow this exact command in this exact directory for the session, never the whole tool. File tools: approve that directory for `read_file`, `edit_file` and `write_file`, and for safe bash reads and writes, for the rest of the process |
+| anything else | Deny; the model is told the call was rejected |
+
+You can type the key and press enter, or click a button. The workspace and
+every directory in it when optine starts are approved from the beginning.
+
+Network prompts from the proxy work the same way in Casual Mode, where `a`
+allows that host and port until optine exits. Secure Mode's network prompt
+has four answers; see [the network proxy](../harnessProxy/README.md).
+
+## Sensitive paths
+
+Paths under `.ssh`, `.gnupg` or `.password-store`, and any `.env*` file,
+are sensitive:
+
+- `read_file`, `edit_file` and `write_file` always ask for them, even inside
+  an approved directory.
+- bash refuses them outright.
+
+This is a small static list. A program that opens such a path itself can
+evade it, which is why exec always asks, and why Secure Mode exists.
+
+## File writes
+
+`write_file` only creates new files, and `edit_file` only changes existing
+ones. `write_file` rejects a symlink as the target or anywhere in the parent
+chain, so the model cannot write through a link you never checked. Reading optine's own saved tool output
+never asks, since the model has already seen it; writing or deleting there
+still asks.
+
+## The audit log
+
+Every bash decision is appended to `~/.config/optine/audit.jsonl` before the
+command runs. If the record cannot be written, the command does not run.
+Once the command finishes, its exit code is recorded too. `edit_file` and
+`write_file` record each denial and, after the change, each edit or new file.
+`read_file` and `web_search` are not recorded. In Secure Mode every network,
+merge, reject, discard, revert and rewind decision is recorded as well.
+
+These are the records of the approval in the screenshot above, then its
+exit code, then a Secure Mode merge from the same demo:
+
+```json
+{"time":"2026-12-06T13:20:32.390007567Z","command":"python3 -m unittest","dir":"/home/matthew/projects/ledger","actions":[{"Argv":["python3","-m","unittest"],"Dir":"/home/matthew/projects/ledger","Class":16,"Paths":null}],"decision":"allow","by":"user","reason":"runs a program whose effects can't be checked"}
+{"time":"2026-12-06T13:20:32.432755859Z","command":"python3 -m unittest","dir":"/home/matthew/projects/ledger","decision":"exit_after_execution","exit_code":0}
+{"time":"2026-12-06T13:26:12.881561999Z","command":"secure accept ledger.py","dir":"/home/matthew/projects/ledger","decision":"accept","by":"user","reason":"merged into the workspace"}
+```
+
+## Grants at a glance
+
+- bash grants are exact (one command line in one directory) and last for the
+  session.
+- Directory approvals from the file tools are shared by all three file tools
+  and safe bash reads and writes, and last until optine exits.
+- Nothing is approved by default outside the workspace.
+
+## Known limits
+
+In Casual Mode, bash safety rests on the classifier and your answers. Once
+you allow a program to run, it can do anything your user can do. Use
+[Secure Mode](../harnessSandbox/README.md) (Linux) to run untrusted work
+inside a sandbox.
