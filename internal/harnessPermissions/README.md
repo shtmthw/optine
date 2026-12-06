@@ -53,14 +53,32 @@ has four answers; see [the network proxy](../harnessProxy/README.md).
 ## Sensitive paths
 
 Paths under `.ssh`, `.gnupg` or `.password-store`, and any `.env*` file,
-are sensitive:
+are sensitive. So is a file named like a flag that names one, such as
+`--from-file=.env`, because a glob like `diff *` would expand it into that
+flag.
 
 - `read_file`, `edit_file` and `write_file` always ask for them, even inside
   an approved directory.
-- bash refuses them outright.
+- bash refuses them outright, however the command names them:
+  - **as a path or redirect:** `cat .env`, `echo x > .env`
+  - **through a glob:** `cat .e*`, `cat */.env`. To keep this check simple,
+    bash refuses any glob segment that starts with a dot, such as `ls .*`,
+    and `shopt`, which could make `*` match dotfiles.
+  - **as a flag's value:** `diff --from-file=.env`, `grep -f.env`,
+    `find -files0-from .env`. `--exclude=` and `--exclude-dir=` may name
+    one, since they only narrow what is read.
 
-This is a small static list. A program that opens such a path itself can
-evade it, which is why exec always asks, and why Secure Mode exists.
+This is a small static list, checked against the paths a command names. It
+does not see:
+
+- **Files a recursive read walks into.** `grep -r KEY .` and `diff -r a b`
+  are checked by the directory they start from, so they read and print any
+  `.env` inside it without a prompt. Telling secrets apart from other data
+  in their output is not reliable, so this is left as is. Keep secrets out
+  of the workspace if the model must not see them.
+- **A program that opens the path itself,** which is why exec always asks.
+  Secure Mode does not hide these files either; see
+  [what it does not guarantee](../harnessSandbox/README.md#what-it-does-not-guarantee).
 
 ## File writes
 

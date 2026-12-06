@@ -47,7 +47,7 @@ your files until you have read it.
   the paths it touches and its effects (read, write, delete, network, exec).
   Anything that cannot be analyzed, such as `$(...)`, loops, heredocs or
   background jobs, is denied rather than guessed at.
-  [20 classifier tests](internal/harnessPermissions/commandClassifier_test.go)
+  [22 classifier tests](internal/harnessPermissions/commandClassifier_test.go)
 - **The audit log is written first.** Each bash decision is recorded before
   the command runs, and if that record cannot be written, the command does
   not run. [How it works](internal/harnessPermissions/README.md#the-audit-log)

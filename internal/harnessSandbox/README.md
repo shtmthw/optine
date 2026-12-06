@@ -125,8 +125,10 @@ that message started. See [rewinding](../harnessSession/README.md#rewinding).
 
 1. **Reads are broad.** Sandboxed bash can read your whole workspace,
    including `.env` files and other secrets in it, and the system dirs
-   mounted read-only (`/usr`, parts of `/etc`). Anything it can read, it can
-   send to a domain you allowed.
+   mounted read-only (`/usr`, parts of `/etc`). The classifier still refuses
+   commands that name a [sensitive path](../harnessPermissions/README.md#sensitive-paths),
+   but a recursive `grep -r` or `diff -r`, or a program you approved, reads
+   them anyway. Anything it can read, it can send to a domain you allowed.
 2. **Review fatigue is real.** A merge is only as safe as your reading of it.
    The risky flags help, but they are a short list.
 3. **`web_search` runs in optine itself,** not in the sandbox. It asks before

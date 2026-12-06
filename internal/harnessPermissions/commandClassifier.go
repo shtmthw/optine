@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -192,6 +193,11 @@ func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, erro
 	if words[0].GlobAt >= 0 {
 		return act, dir, errors.New("glob in command name")
 	}
+	// shopt can turn on dotglob, after which "cat *" reads .env; the glob
+	// checks in wordPath assume bash's defaults.
+	if name == "shopt" || ((name == "builtin" || name == "command") && slices.Contains(act.Argv[1:], "shopt")) {
+		return act, dir, errors.New("shopt is not supported, it changes how globs expand")
+	}
 
 	// cd: the only command that changes our tracked dir
 	if name == "cd" {
@@ -231,17 +237,21 @@ func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, erro
 		return act, dir, nil
 	}
 
-	var pathWords []word
+	var pathWords, readWords []word
 	args := words[1:]
 	if name == "find" {
 		starts, expr := splitFind(args)
 		pathWords = starts
-		for _, w := range expr {
+		for i, w := range expr {
 			switch w.Text {
 			case "-delete":
 				act.Class |= Delete
 			case "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
 				act.Class |= Exec
+			case "-files0-from": // reads the next word's file, and errors echo its contents
+				if i+1 < len(expr) {
+					readWords = append(readWords, expr[i+1])
+				}
 			}
 		}
 	} else {
@@ -259,6 +269,13 @@ func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, erro
 			return act, dir, err
 		}
 		act.Paths = append(act.Paths, Access{Path: p, Mode: mode})
+	}
+	for _, w := range readWords {
+		p, err := wordPath(fsys, dir, w)
+		if err != nil {
+			return act, dir, err
+		}
+		act.Paths = append(act.Paths, Access{Path: p, Mode: Read})
 	}
 	if sp.CwdToo || (sp.Implicit && len(pathWords) == 0) {
 		act.Paths = append(act.Paths, Access{Path: dir, Mode: mode})
@@ -279,6 +296,11 @@ func pathArgs(args []word) ([]word, error) {
 		if !afterDD && strings.HasPrefix(a.Text, "-") && len(a.Text) > 1 {
 			if strings.Contains(a.Text, "/") {
 				return nil, fmt.Errorf("flag %q contains a path, pass it as a separate argument", a.Text)
+			}
+			// diff --from-file=.env opens the file without a path argument.
+			// Exclude flags only narrow what is read, so they may name one.
+			if mentionsSensitive(a.Text) && !strings.HasPrefix(a.Text, "--exclude=") && !strings.HasPrefix(a.Text, "--exclude-dir=") {
+				return nil, fmt.Errorf("flag %q names a sensitive path", a.Text)
 			}
 			continue
 		}
@@ -447,6 +469,9 @@ func wordPath(fsys FS, dir string, w word) (string, error) {
 		return "", errors.New("glob containing .. is not supported")
 	}
 	prefix := w.Text[:w.GlobAt]
+	if err := globReachesSensitive(w.Text[strings.LastIndex(prefix, "/")+1:]); err != nil {
+		return "", err
+	}
 	base := "."
 	if i := strings.LastIndex(prefix, "/"); i == 0 {
 		base = "/"
@@ -454,6 +479,31 @@ func wordPath(fsys FS, dir string, w word) (string, error) {
 		base = prefix[:i]
 	}
 	return resolvePathIn(fsys, dir, base)
+}
+
+// globReachesSensitive checks the part of a glob from the segment holding the
+// first glob character on. The policy only sees the directory before the glob,
+// so without this, "cat .e*" or "cat */.env" would read .env unchecked.
+//
+// Every sensitive name starts with a dot, and with bash's default options a
+// pattern only matches a dotfile when its segment starts with a literal dot
+// ("?env" and "[.]env" do not match .env). Those defaults hold because
+// CleanEnv drops BASHOPTS and GLOBIGNORE, and shopt is rejected. So any glob
+// segment starting with "." is refused, even ".git*": failing closed is
+// simpler than deciding which patterns could match ".env*".
+func globReachesSensitive(tail string) error {
+	for _, seg := range strings.Split(tail, "/") {
+		if !strings.ContainsAny(seg, "*?[") {
+			if IsSensitive(seg) {
+				return fmt.Errorf("glob reaches the sensitive name %q", seg)
+			}
+			continue
+		}
+		if strings.HasPrefix(seg, ".") {
+			return fmt.Errorf("glob %q could match a sensitive dotfile such as .env; name the files explicitly, or quote the pattern if it is not a path", seg)
+		}
+	}
+	return nil
 }
 
 // resolvePath makes p absolute and resolves symlinks, including the deepest

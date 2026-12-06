@@ -225,6 +225,108 @@ func TestClassifyGlobResolvesToParentDir(t *testing.T) {
 	}
 }
 
+// The policy only sees the directory before a glob, so a glob that bash
+// expands to a sensitive file must be refused by the classifier itself.
+func TestClassifyGlobCannotReachSensitivePath(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"sub", ".ssh", ".github"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{".env", "sub/.env", ".ssh/id_rsa", "main.go", ".github/ci.yml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := mustResolve(t, dir, ".")
+
+	if d, _ := BashPolicy(mustClassify(t, "cat .env", dir), root, nil); d != Deny {
+		t.Fatalf("cat .env: got %v, want Deny", d)
+	}
+	for _, cmd := range []string{
+		"cat .e*",
+		"cat .en?",
+		"cat ./.[e]nv",
+		"cat */.env",
+		"cat sub/.e*",
+		`cat ".e"*`,
+		"cat .ss?/id_rsa",
+		"cat */.ssh/id_rsa",
+		"cat .*",
+		"cp .e* backup",
+		"head -n1 */.env.local",
+		"cat < .e*",
+		"shopt -s dotglob",
+		"command -p shopt -s dotglob",
+	} {
+		if _, err := ClassifyCommand(cmd, dir); err == nil {
+			t.Errorf("ClassifyCommand(%q) should have been rejected", cmd)
+		}
+	}
+
+	// Globs that bash cannot expand to a dotfile still classify normally.
+	for _, cmd := range []string{"cat *.go", "cat ?ain.go", "cat [.]env", "cat */*", "cat .github/*.yml", "cat */.gitkeep"} {
+		acts := mustClassify(t, cmd, dir)
+		if d, why := BashPolicy(acts, root, nil); d != Allow {
+			t.Errorf("%q: got %v (%s), want Allow", cmd, d, why)
+		}
+	}
+}
+
+// A flag can open a file without it ever being a path argument, and a file
+// named like a flag becomes one when a glob expands it.
+func TestClassifyFlagCannotReachSensitivePath(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{".env", "a.go", "list.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := mustResolve(t, dir, ".")
+
+	for _, cmd := range []string{
+		"diff --from-file=.env a.go",
+		"diff --to-file=.env.local a.go",
+		"grep -f.env a.go",
+		"grep --file=.env a.go",
+		"wc --files0-from=.env",
+	} {
+		if _, err := ClassifyCommand(cmd, dir); err == nil {
+			t.Errorf("ClassifyCommand(%q) should have been rejected", cmd)
+		}
+	}
+
+	// Classified, then denied by the policy as a sensitive path.
+	for _, cmd := range []string{
+		"touch -- --from-file=.env", // so "diff * a.go" can't expand into the flag later
+		"touch ./-f.env",
+		"echo x > ./--file=.env",
+		"diff --from-file .env a.go",
+		"find -files0-from .env",
+		"find . -name '*.go' -files0-from .env",
+	} {
+		if d, _ := BashPolicy(mustClassify(t, cmd, dir), root, nil); d != Deny {
+			t.Errorf("%q: got %v, want Deny", cmd, d)
+		}
+	}
+
+	for _, cmd := range []string{
+		"grep -r --exclude=.env x .",
+		"grep -r --exclude-dir=.ssh x .",
+		"find -files0-from list.txt",
+		"find . -name .env",
+		"diff --from-file=a.go list.txt",
+		// Known gap, kept on purpose: a recursive read is checked by the
+		// directory it starts from, not the files it walks into.
+		"grep -r x .",
+	} {
+		if d, why := BashPolicy(mustClassify(t, cmd, dir), root, nil); d != Allow {
+			t.Errorf("%q: got %v (%s), want Allow", cmd, d, why)
+		}
+	}
+}
+
 func TestClassifyRejectsUnanalyzableCommands(t *testing.T) {
 	dir := t.TempDir()
 	rejected := []string{
@@ -326,6 +428,12 @@ func TestIsSensitive(t *testing.T) {
 		{"/w/.env.local", true},
 		{"/w/main.go", false},
 		{"/w/myenv", false},
+		{"/w/--from-file=.env", true},
+		{"/w/-f.env.local", true},
+		{"/w/--x=.ssh", true},
+		{"/w/-rf", false},
+		{"/w/--include=*.go", false},
+		{"/w/a=.env", false}, // not flag-like, so a glob can't turn it into one
 	}
 	for _, tc := range cases {
 		if got := IsSensitive(tc.p); got != tc.want {

@@ -172,11 +172,31 @@ func InsideRoot(root, p string) bool {
 // small static check; a command that opens the path itself can evade it.
 func IsSensitive(p string) bool {
 	for _, elem := range strings.Split(p, string(filepath.Separator)) {
-		switch elem {
-		case ".ssh", ".gnupg", ".password-store":
+		if sensitiveName(elem) {
 			return true
 		}
-		if strings.HasPrefix(elem, ".env") {
+		// A file named like a flag (--from-file=.env) turns into that flag
+		// when a glob such as "diff *" expands it.
+		if strings.HasPrefix(elem, "-") && mentionsSensitive(elem) {
+			return true
+		}
+	}
+	return false
+}
+
+func sensitiveName(elem string) bool {
+	switch elem {
+	case ".ssh", ".gnupg", ".password-store":
+		return true
+	}
+	return strings.HasPrefix(elem, ".env")
+}
+
+// mentionsSensitive reports whether a sensitive name sits at the end of s, as
+// a flag value does in --from-file=.env or -f.env.
+func mentionsSensitive(s string) bool {
+	for i := range len(s) {
+		if sensitiveName(s[i:]) {
 			return true
 		}
 	}
