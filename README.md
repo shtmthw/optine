@@ -2,52 +2,103 @@
 
 # optine
 
-**A local-first terminal coding agent for self-hosted LLMs, built around a harness you can trust.**
+**A remote- and local-friendly agent harness for the terminal that bends itself to fit the model, the machine and the job.**
 
 [![CI](https://github.com/shtmthw/optine/actions/workflows/ci.yml/badge.svg)](https://github.com/shtmthw/optine/actions/workflows/ci.yml)
 ![Go 1.27.4](https://img.shields.io/badge/go-1.27.4-00ADD8)
 ![Status: alpha](https://img.shields.io/badge/status-alpha-7D56F4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
+| 3 providers | 2 tool protocols | 5 tools | 2 safety modes | 721 passing tests | 6 direct dependencies |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| OpenRouter, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 534 tests + 187 subtests | one Go binary |
+
 </div>
 
 ![optine fixing a failing test: it edits ledger.py, shows the change side by side, then asks before running the tests](screenshots/session-fix-and-test.png)
 
 optine is the **harness** around a language model: the loop that sends your
-request to the model, runs the tools it asks for, and decides what it is
-allowed to do. It runs in your terminal, talks to **Ollama** or **vLLM** on
-your machine (or **OpenRouter** when you add a key), and gives the model five
-tools: `web_search`, `read_file`, `edit_file`, `write_file` and `bash`. Every
-risky action waits for your approval, every file change can be undone, and models
-without native tool calling get the same harness through a JSON protocol, so
-small local models work too.
+request, runs the tools the model asks for, and decides what it is allowed to
+do. Point it at a 550B model on OpenRouter or a 12B model on your own GPU and
+you get the same harness. It works out what the model in front of it can do
+(native tool calls or not, how large its context window is, which reasoning
+controls it takes) and reshapes itself around the answer. Mid-session,
+`/model` moves you between hosted and local models and the harness reshapes
+itself again.
 
-## Why optine
+Whatever the model, every risky action waits for your approval, every file
+change can be undone, and with Secure Mode on, nothing the agent does reaches
+your files until you have read it.
 
-- **Local first.** Ollama and vLLM run on your machine. A hosted model is one
-  `/connect` away, and `/model` switches between local and hosted models
-  mid-session.
-- **It asks before risky actions.** Every bash command is parsed into the
-  paths it touches and its effects (read, write, delete, network, exec).
-  Anything it cannot analyze is denied, and every decision goes into an
-  audit log.
-- **Secure Mode.** `/sandb` runs bash in a bubblewrap sandbox over a
-  read-only workspace. Everything the agent changes is staged outside your
-  files until you `/review` and `/merge` it.
-- **Undo.** Snapshots before and after every request give you `/revert` and
-  `/redo`, and `/rewind` takes both the conversation and your files back to
-  before any message.
-- **Long sessions.** Sessions are saved and resumable. `/compact` (or
-  automatic compaction) summarizes old messages, oversized tool output is
-  saved to disk instead of filling the context window, and a memory notebook
-  you can read carries what matters across sessions.
-- **A proper terminal UI.** A `/` command palette, pickers, side-by-side
-  diffs, clickable approvals and rendered markdown.
+## It bends to fit
+
+| What varies | How optine adapts |
+| --- | --- |
+| **The model's tool support** | Models with native tool calling get structured tools. Models without it get the same five tools through a [JSON envelope protocol](internal/provider/README.md#native-tool-calling-and-the-json-envelope), so a small local model works the same way. `/model` re-probes the new model and rewrites the system prompt when the protocol changes. |
+| **The provider** | Each is probed its own way: Ollama's model capabilities, a real tool-call smoke test against vLLM, OpenRouter's catalog. `/remote` lists every model your key can use, in one picker with your local ones. |
+| **The context window** | optine reads each model's real window (Ollama loads the model and reports it). Tool output is budgeted to a quarter of it, about 6 KB on an 8K model and 96 KB on a 128K one. Past three quarters it compacts, and if a provider still says "too long" it shrinks the request and sends it again, up to 8 times per run. |
+| **Reasoning controls** | One `/effort` setting is mapped onto OpenRouter's `reasoning.effort`, Ollama's `think` or vLLM's `reasoning_effort`, using the levels each model actually accepts, or plain on/off. |
+| **How much you trust the work** | **Casual Mode**: a bash classifier and approvals. **Secure Mode**: a bubblewrap sandbox over a read-only workspace, with every change staged for `/review` and `/merge`. |
+| **The machine** | Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode on Linux, Casual Mode everywhere. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
+
+## It earns trust, and shows its work
+
+- **Every bash command is taken apart before it runs.** It is parsed into
+  the paths it touches and its effects (read, write, delete, network, exec).
+  Anything that cannot be analyzed, such as `$(...)`, loops, heredocs or
+  background jobs, is denied rather than guessed at.
+  [20 classifier tests](internal/harnessPermissions/commandClassifier_test.go)
+- **The audit log is written first.** Each bash decision is recorded before
+  the command runs, and if that record cannot be written, the command does
+  not run. [How it works](internal/harnessPermissions/README.md#the-audit-log)
+- **The sandbox is attacked in its own tests.** Seven escape tests each
+  start a real bubblewrap sandbox and try a way out: writing outside the
+  workspace, touching optine's own state, reading your home dir, opening a
+  direct network connection, going through a symlink, outliving the command,
+  and inheriting environment or privileges.
+  [escape_test.go](internal/harnessSandbox/escape_test.go)
+- **Undo is tested as a system, not as a feature.** `TestRandomFlows` runs
+  random sequences of merges, reverts, redos, rewinds and discards (6 seeds ×
+  45 steps by default) and checks every step against a model of the expected
+  state. [random_flow_test.go](internal/harnessSandbox/random_flow_test.go)
+- **Bad model output is expected.** Every loop is fed malformed bodies,
+  broken envelopes and bad tool arguments: it corrects and recovers, or
+  stops after 5 in a row. Interrupting during inference or during a tool
+  still leaves a consistent saved history.
+  [loopRecovery_test.go](internal/harnessCore/loopRecovery_test.go) ·
+  [interrupt_test.go](internal/harnessCore/interrupt_test.go)
+- **Long runs stay inside the window.** 21 tests cover mid-run compaction and
+  context fitting: compacting as often as needed, clearing old tool results
+  oldest first, never clearing what cannot be saved, and always sending a
+  run's first request.
+  [contextFit_test.go](internal/harnessCore/contextFit_test.go) ·
+  [midRunCompact_test.go](internal/harnessCore/midRunCompact_test.go)
+
+On this commit, `go test ./...` runs 534 tests and 187 subtests, all
+passing, in about 13 seconds on a desktop, with Secure Mode's real-sandbox
+tests included. There are 17,374 lines of tests for 20,775 lines of
+production Go. The suite also passes under the race detector, and CI adds
+golangci-lint (staticcheck, unused) and govulncheck.
+
+## Everything else you would expect
+
+- **Undo for files and conversations.** Snapshots before and after every
+  request give you `/revert` and `/redo`, and `/rewind` takes both the
+  conversation and your files back to before any message.
+- **Sessions that last.** Sessions are saved atomically and resumable with
+  `/resume`. Oversized tool output is saved to disk instead of filling the
+  context, and a memory notebook you can read carries what matters across
+  sessions.
+- **A network you control.** bash's traffic goes through optine's own proxy,
+  which allows, denies or asks per host, and saves "always" per workspace.
+- **A terminal UI worth using.** A `/` command palette, filterable pickers,
+  side-by-side diffs, clickable approvals, rendered markdown, and a
+  conversation that is cached so long sessions redraw only what changes.
 
 ## Quickstart
 
-You need Go 1.27.4, Linux or macOS, and a model: a local server or an
-OpenRouter key.
+You need Go 1.27.4, Linux or macOS, and a model: an OpenRouter key, a local
+server, or both.
 
 ```sh
 git clone https://github.com/shtmthw/optine && cd optine
@@ -62,14 +113,14 @@ cd ~/code/my-project
 /path/to/optine
 ```
 
+**On a hosted model.** Type `/connect`, choose OpenRouter and paste your key
+(it is not echoed), then type `/remote`. Inside the session, `/model` lists
+every OpenRouter, Ollama and vLLM model you can reach.
+
 **On a local model.** Start Ollama (`ollama serve`, on `localhost:11434`) or
 vLLM (on `localhost:8000`), then type `/local` and pick the server and the
 model. optine checks whether the model supports tool calling and picks the
 protocol for you.
-
-**On a hosted model.** Type `/connect`, choose OpenRouter and paste your key
-(it is not echoed), then type `/remote`. Inside the session, `/model` lists
-every OpenRouter, Ollama and vLLM model you can reach.
 
 **In Secure Mode (Linux).** Install bubblewrap 0.10 or newer, start a session
 and type `/sandb`.
