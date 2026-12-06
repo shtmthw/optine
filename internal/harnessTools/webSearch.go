@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 var crawlerHTTPClient = &http.Client{

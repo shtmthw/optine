@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // testSession builds an in-memory session for the loops. Nothing here commits:

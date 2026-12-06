@@ -12,8 +12,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
 )
 
 // MergeResult says what Merge did with each item.

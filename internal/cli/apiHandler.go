@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // saveConnection adds or updates a provider API key in auth.json.

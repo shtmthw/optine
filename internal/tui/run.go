@@ -11,10 +11,10 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mattthew/optine/internal/approval"
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/provider"
-	"github.com/mattthew/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/provider"
+	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
 // Run launches the Bubble Tea front-end for the agent interface.

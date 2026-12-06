@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessMemory"
-	"github.com/mattthew/optine/internal/harnessTools"
-	"github.com/mattthew/optine/internal/systemPrompts"
+	"github.com/shtmthw/optine/internal/harnessMemory"
+	"github.com/shtmthw/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/systemPrompts"
 )
 
 // systemCache keeps the system prompt's inputs next to the snapshot they were

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
 )
 
 // secureWorkspace enables Secure Mode over a fresh workspace holding files,

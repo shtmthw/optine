@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // systemBwrap is tried before $PATH; a variable so tests can fake a missing

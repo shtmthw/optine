@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mattthew/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
 // The launcher is what optine shows before a session exists: a banner, then

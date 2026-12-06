@@ -12,9 +12,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/mattthew/optine/internal/harnessCore"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessCore"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // stubSummarize answers summary requests with the replies in order and

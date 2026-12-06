@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 func TestOllamaToolLoopCancellation(t *testing.T) {

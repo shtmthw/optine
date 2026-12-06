@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 // DisplayEvent is one assistant or tool message emitted during a live run.

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // OllamaThinking is /api/show's thinking object: the values "think" accepts

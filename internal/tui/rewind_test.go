@@ -6,7 +6,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // testTurns are three user messages, newest first, as /rewind lists them.

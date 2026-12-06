@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // TestMain gives the package a temporary config dir, so no test writes saved

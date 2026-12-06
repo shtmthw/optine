@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mattthew/optine/internal/harnessCore"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessCore"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // summarize sends the summary request. It is a variable so tests can stand in

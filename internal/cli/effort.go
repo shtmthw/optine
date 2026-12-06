@@ -6,9 +6,9 @@ import (
 	"log"
 	"strings"
 
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/provider"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/provider"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // These are variables so tests can drive /effort without a live TUI or a

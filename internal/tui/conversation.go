@@ -3,7 +3,7 @@ package tui
 import (
 	"strings"
 
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // Resume display caps: the persisted history is never trimmed, only what is

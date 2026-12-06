@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 // Saved transcripts are shown as user prompts, assistant replies and tools.

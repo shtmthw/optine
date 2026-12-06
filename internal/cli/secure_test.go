@@ -10,14 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattthew/optine/internal/approval"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessProxy"
-	"github.com/mattthew/optine/internal/harnessSandbox"
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
-	"github.com/mattthew/optine/internal/slashCommands"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // In a Secure Mode test this binary is the sandbox's network relay.

@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattthew/optine/internal/approval"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessProxy"
-	"github.com/mattthew/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
 )
 
 var (

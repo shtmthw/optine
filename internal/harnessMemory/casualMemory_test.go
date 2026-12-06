@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // withAuthPath points the whole config-dir derivation at a temp dir for one

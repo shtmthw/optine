@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
 )
 
 // Change kinds.

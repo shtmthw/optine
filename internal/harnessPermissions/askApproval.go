@@ -7,7 +7,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/mattthew/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/approval"
 )
 
 // Answer is the user's response to an approval prompt.

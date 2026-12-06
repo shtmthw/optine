@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
 )
 
 func writeRevertTestFile(t *testing.T, path, content string) {

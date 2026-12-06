@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // view is the workspace as sandboxed bash sees it: upper (B) layered over

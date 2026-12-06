@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // Summarize sends one plain chat request, systemPrompt and then prompt as the

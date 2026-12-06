@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // rewindFixture is a session in a temp working directory whose runs are

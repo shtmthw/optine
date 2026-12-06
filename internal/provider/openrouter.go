@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/dataTypes"
 )
 
 var AllOpenrouterModels []dataTypes.OpenRouterModel

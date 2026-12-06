@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // plainInput forces the line-based fallback for one test.

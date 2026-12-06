@@ -13,9 +13,9 @@ import (
 	"github.com/atotto/clipboard"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/mattthew/optine/internal/approval"
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
 // AgentFunc is the interface between the TUI and the agent.

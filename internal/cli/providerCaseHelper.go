@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/provider"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/provider"
 )
 
 // checkProviderAvailability confirms the selected provider is reachable before

@@ -8,8 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // RunCommand handles one slash command. It reports whether the caller should

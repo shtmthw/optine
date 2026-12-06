@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattthew/optine/internal/harnessSession"
 	"github.com/muesli/termenv"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // TestMain pins the color profile so ANSI output does not depend on whether

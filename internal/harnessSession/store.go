@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
 )
 
 // resolveSessionsDir is a var so tests can redirect persistence to a temp dir.

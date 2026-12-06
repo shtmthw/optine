@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/mattthew/optine/internal/slashCommands"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // errCancelled means the user backed out of a picker or prompt. The widget

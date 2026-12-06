@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mattthew/optine/internal/harnessCore"
-	"github.com/mattthew/optine/internal/harnessSession"
-	"github.com/mattthew/optine/internal/harnessSnapshotter"
-	"github.com/mattthew/optine/internal/tui"
+	"github.com/shtmthw/optine/internal/harnessCore"
+	"github.com/shtmthw/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/tui"
 )
 
 // /rewind takes the conversation back to before one of the user's messages,

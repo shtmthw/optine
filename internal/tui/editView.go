@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 // File views for successful edit_file and write_file calls.

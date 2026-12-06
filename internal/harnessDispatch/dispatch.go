@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSandbox"
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 var ErrToolCallRejection = errors.New("the tool call request has been rejected")

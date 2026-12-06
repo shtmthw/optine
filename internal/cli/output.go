@@ -8,7 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
-	"github.com/mattthew/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
 // Launcher output goes to stderr with a status mark in front. While the

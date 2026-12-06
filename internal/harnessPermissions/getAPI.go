@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/mattthew/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/dataTypes"
 
 	"strings"
 )

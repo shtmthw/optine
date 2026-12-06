@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mattthew/optine/internal/slashCommands"
+	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
 // commandPalette is the suggestion list shown while the user types a slash

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 const (

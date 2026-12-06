@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // freshAuth points auth.json at a brand-new temp file for one test, so each

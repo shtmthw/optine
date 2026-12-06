@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"os"
 
-	"github.com/mattthew/optine/internal/cli"
-	"github.com/mattthew/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/cli"
+	"github.com/shtmthw/optine/internal/harnessProxy"
 )
 
 func main() {

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessProxy"
 )
 
 // TestMain points the config dir at a temp location so the audit log and any

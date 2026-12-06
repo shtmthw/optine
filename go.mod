@@ -1,4 +1,4 @@
-module github.com/mattthew/optine
+module github.com/shtmthw/optine
 
 go 1.27.4
 

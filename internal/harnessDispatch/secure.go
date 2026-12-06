@@ -9,11 +9,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessMemory"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSandbox"
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessMemory"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 // Secure Mode branches of the file tools. They run the same policies, with

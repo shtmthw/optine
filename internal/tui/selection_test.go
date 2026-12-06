@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mattthew/optine/internal/approval"
+	"github.com/shtmthw/optine/internal/approval"
 )
 
 // catchCopies stands in for the clipboard.

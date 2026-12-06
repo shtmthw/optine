@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mattthew/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/dataTypes"
 
-	"github.com/mattthew/optine/internal/harnessDispatch"
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/harnessDispatch"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 var ErrMalformedJSON = fmt.Errorf("the model sent a malformed JSON, skip tool calls and tell the model to retry its previous task")

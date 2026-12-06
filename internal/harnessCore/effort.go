@@ -1,8 +1,8 @@
 package harnessCore
 
 import (
-	"github.com/mattthew/optine/internal/dataTypes"
-	"github.com/mattthew/optine/internal/harnessSession"
+	"github.com/shtmthw/optine/internal/dataTypes"
+	"github.com/shtmthw/optine/internal/harnessSession"
 )
 
 // effortWire is the effort field one request carries: Think for Ollama,

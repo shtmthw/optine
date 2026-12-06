@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessProxy"
 )
 
 // Every test here tries to get out of the sandbox, and must fail. Paths on

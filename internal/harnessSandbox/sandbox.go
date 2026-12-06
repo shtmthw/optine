@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattthew/optine/internal/harnessPermissions"
-	"github.com/mattthew/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/harnessProxy"
 )
 
 // Sandbox is Secure Mode for one session.

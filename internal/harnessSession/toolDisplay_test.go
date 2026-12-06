@@ -3,7 +3,7 @@ package harnessSession
 import (
 	"testing"
 
-	"github.com/mattthew/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/harnessTools"
 )
 
 func TestFormatToolCall(t *testing.T) {
