@@ -91,6 +91,9 @@ func NativeToolAgentCall(ctx context.Context, sess *harnessSession.Session, read
 		}
 		return openAiToolLoop(ctx, reader, modelName, sess, openRouterChatURL, key, compact)
 
+	case "OpenAI", "Anthropic":
+		return hostedToolLoop(ctx, reader, provider, modelName, sess, compact)
+
 	default:
 		return "", fmt.Errorf("unsupported provider %q", provider)
 	}

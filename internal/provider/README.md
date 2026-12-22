@@ -2,7 +2,7 @@
 
 [← back to the main README](../../README.md)
 
-optine talks to three kinds of model server. `internal/provider` probes them:
+optine talks to five kinds of model server. `internal/provider` probes them:
 it lists their models, finds out whether a model can call tools natively,
 reads its context window and learns which reasoning levels it accepts. The
 request loops themselves live in [the agent loop](../harnessCore/README.md).
@@ -16,10 +16,13 @@ request loops themselves live in [the agent loop](../harnessCore/README.md).
 | Ollama | `localhost:11434` | the model's `tools` capability from `/api/show` | the model is loaded, then its real context length is read from `/api/ps` |
 | vLLM | `localhost:8000` | one short smoke-test request that asks the model to call a test tool | `max_model_len` from the server |
 | OpenRouter | hosted, needs a key from `/connect` | `tools` in the model's supported parameters | the catalog's `context_length` |
+| OpenAI | hosted, needs a key from `/connect` | every GPT text model it lists | a table in `openai.go`, since the API does not report it |
+| Anthropic | hosted, needs a key from `/connect` | every Claude model it lists | `max_input_tokens` from the Models API |
 
-`/local` starts on Ollama or vLLM. `/remote` validates your OpenRouter key,
-loads the catalog of models your account can use and starts on the first
-one; use `/model` to pick another.
+`/local` starts on Ollama or vLLM. `/remote` validates the key of the provider
+you pick and loads the models your account can use. With OpenRouter it starts
+on the first one; with OpenAI and Anthropic you choose. Use `/model` to pick
+another.
 
 ## Native tool calling and the JSON envelope
 
@@ -43,7 +46,7 @@ which protocol the session uses.
 
 `/model` opens a picker of every model you can reach, filtered as you type.
 In a `/local` session that is your Ollama and vLLM models; in a `/remote`
-session OpenRouter's models are listed too. Picking one:
+session the models of every hosted provider you saved a key for are listed too. Picking one:
 
 1. probes its tool support and context window (an Ollama model is loaded
    first, with a loading row on screen),
@@ -62,6 +65,8 @@ session, and comes back with `/resume` and `/new`.
 | Provider | Request field | Levels | How optine learns support |
 | --- | --- | --- | --- |
 | OpenRouter | `reasoning.effort` | the model's listed levels: minimal, low, medium, high, xhigh, max; off sends none | the model's reasoning entry in the catalog |
+| OpenAI | `reasoning.effort` | the model's levels: low to max; off sends none | the table in `openai.go` |
+| Anthropic | `output_config.effort`, and `thinking` for off | the model's levels: low to max, and off where thinking can be turned off | the model's capabilities from the Models API |
 | Ollama | `think` | the model's levels, or on and off; off sends false | the thinking values from `/api/show` |
 | vLLM | `reasoning_effort` | low, medium, high; off sends none | one short probe request when the model is picked |
 
@@ -71,10 +76,34 @@ model's reasoning text is not shown in the interface.
 
 ## Hosted OpenAI and Anthropic
 
-`/connect` already stores OpenAI and Anthropic keys, but their providers are
-still in development. Choosing them in `/remote` says so.
+Both have their own API and their own loop code (`hosted.go` in
+[the agent loop](../harnessCore/README.md)).
+
+- **OpenAI** uses the Responses API, because Chat Completions refuses tools
+  together with reasoning effort from GPT-5.4 on. Nothing is stored at OpenAI
+  (`store: false`).
+- **Anthropic** uses the Messages API through Anthropic's Go SDK, streamed,
+  with prompt caching on. Only the key saved by `/connect` is used; the
+  `ANTHROPIC_*` environment variables are ignored.
+
+Both return the model's reasoning sealed, and expect it back unchanged with
+the next request. optine saves each reply as it came, next to the neutral
+form every other provider gets, so reasoning survives `/resume`. After
+`/model` moves to another provider, the replies are rebuilt from the neutral
+form.
+
+Claude's reasoning is tied to the exact conversation before it. Compaction, a
+cleared tool result or a changed memory notebook alters that, so optine asks
+Anthropic to drop the reasoning it outdates instead of refusing the request.
 
 ## Known limits
 
 1. Ollama may silently cut a run's first request if it is longer than the
    window.
+2. The OpenAI and Anthropic providers are tested against stand-in servers that
+   enforce the APIs' rules, not yet on real models.
+3. A GPT model newer than the table gets a 272,000-token window and the levels
+   low, medium and high until it is added.
+4. OpenAI replies are not streamed, so one that takes over 16 minutes fails.
+5. The short notes Claude writes between tool calls are not always shown:
+   newer models return the longer ones as hidden thinking.

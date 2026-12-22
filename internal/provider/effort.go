@@ -39,6 +39,13 @@ func EffortSupportFor(ctx context.Context, providerName, model string) (harnessS
 		}
 		return harnessSession.EffortSupport{}, fmt.Errorf("%s is not in the OpenRouter catalog", model)
 
+	case "OpenAI", "Anthropic":
+		info, err := HostedModelInfo(ctx, providerName, model)
+		if err != nil {
+			return harnessSession.EffortSupport{}, err
+		}
+		return info.Effort, nil
+
 	case "vLLM":
 		ok, err := VLLMProbeEffort(ctx, model)
 		if err != nil {

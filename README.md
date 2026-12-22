@@ -11,7 +11,7 @@
 
 | 3 providers | 2 tool protocols | 5 tools | 2 safety modes | 721 passing tests | 6 direct dependencies |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| OpenRouter, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 534 tests + 187 subtests | one Go binary |
+| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 581 tests + 229 subtests | one Go binary |
 
 </div>
 
@@ -35,9 +35,9 @@ your files until you have read it.
 | What varies | How optine adapts |
 | --- | --- |
 | **The model's tool support** | Models with native tool calling get structured tools. Models without it get the same five tools through a [JSON envelope protocol](internal/provider/README.md#native-tool-calling-and-the-json-envelope), so a small local model works the same way. `/model` re-probes the new model and rewrites the system prompt when the protocol changes. |
-| **The provider** | Each is probed its own way: Ollama's model capabilities, a real tool-call smoke test against vLLM, OpenRouter's catalog. `/remote` lists every model your key can use, in one picker with your local ones. |
+| **The provider** | Each is probed its own way: Ollama's model capabilities, a real tool-call smoke test against vLLM, the catalogs of OpenRouter, OpenAI and Anthropic. `/model` in a `/remote` session lists every model your keys can use, in one picker with your local ones. |
 | **The context window** | optine reads each model's real window (Ollama loads the model and reports it). Tool output is budgeted to a quarter of it, about 6 KB on an 8K model and 96 KB on a 128K one. Past three quarters it compacts, and if a provider still says "too long" it shrinks the request and sends it again, up to 8 times per run. |
-| **Reasoning controls** | One `/effort` setting is mapped onto OpenRouter's `reasoning.effort`, Ollama's `think` or vLLM's `reasoning_effort`, using the levels each model actually accepts, or plain on/off. |
+| **Reasoning controls** | One `/effort` setting is mapped onto OpenRouter's and OpenAI's `reasoning.effort`, Anthropic's `output_config.effort`, Ollama's `think` or vLLM's `reasoning_effort`, using the levels each model actually accepts, or plain on/off. |
 | **How much you trust the work** | **Casual Mode**: a bash classifier and approvals. **Secure Mode**: a bubblewrap sandbox over a read-only workspace, with every change staged for `/review` and `/merge`. |
 | **The machine** | Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode on Linux, Casual Mode everywhere. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
 
@@ -113,9 +113,9 @@ cd ~/code/my-project
 /path/to/optine
 ```
 
-**On a hosted model.** Type `/connect`, choose OpenRouter and paste your key
-(it is not echoed), then type `/remote`. Inside the session, `/model` lists
-every OpenRouter, Ollama and vLLM model you can reach.
+**On a hosted model.** Type `/connect`, choose OpenRouter, OpenAI or Anthropic
+and paste your key (it is not echoed), then type `/remote`. Inside the
+session, `/model` lists every hosted, Ollama and vLLM model you can reach.
 
 **On a local model.** Start Ollama (`ollama serve`, on `localhost:11434`) or
 vLLM (on `localhost:8000`), then type `/local` and pick the server and the
@@ -195,9 +195,9 @@ have the full board and a readable copy of every box.
 ## Status
 
 Alpha, built solo by Matthew Baroi. optine runs end to end on Ollama, vLLM
-and OpenRouter. Each part's README lists its known limits. Next up:
-hosted OpenAI and Anthropic providers (their
-`/connect` keys are already stored), and multi-model orchestration with task delegation.
+and OpenRouter. The OpenAI and Anthropic providers are new: they are tested
+against stand-in servers and not yet on real models. Each part's README lists
+its known limits. Next up: multi-model orchestration with task delegation.
 
 ## License
 
@@ -211,7 +211,7 @@ Each part has its own README with the details.
 | --- | --- |
 | [Architecture and development](internal/README.md) | How a request flows through the packages, the project layout, CI and running the checks locally |
 | [Launcher, commands and compaction](internal/cli/README.md) | `/local`, `/remote`, `/connect`, starting sessions, and summarizing long conversations |
-| [Providers, models and effort](internal/provider/README.md) | Ollama, vLLM and OpenRouter, tool-support probing, `/model` and `/effort` |
+| [Providers, models and effort](internal/provider/README.md) | Ollama, vLLM, OpenRouter, OpenAI and Anthropic, tool-support probing, `/model` and `/effort` |
 | [The agent loop](internal/harnessCore/README.md) | Native tool calling and the JSON envelope, turn limits, interrupts, recovery, keeping requests inside the context window |
 | [Tools](internal/harnessTools/README.md) | `web_search`, `read_file`, `edit_file`, `write_file` and `bash` |
 | [Approvals and the safety model](internal/harnessPermissions/README.md) | The bash classifier, approval prompts, directory grants, sensitive paths and the audit log |

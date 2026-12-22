@@ -17,8 +17,8 @@ complete), or type it out.
 | Command | What it does |
 | --- | --- |
 | `/local` | Pick a local server (Ollama on `localhost:11434`, vLLM on `localhost:8000`) and a model, then start a session |
-| `/remote` | Check your OpenRouter key and start a session on a hosted model; `/model` then switches |
-| `/connect` | Save an API key for OpenRouter, Tavily, OpenAI or Anthropic. The key is typed without being echoed. OpenAI and Anthropic keys are stored for providers that are still in development |
+| `/remote` | Check your OpenRouter, OpenAI or Anthropic key and start a session on a hosted model; `/model` then switches |
+| `/connect` | Save an API key for OpenRouter, Tavily, OpenAI or Anthropic. The key is typed without being echoed. |
 | `/resume` | Reopen the newest session saved for the current directory |
 | `/help`, `/funfact`, `/quit` | List the commands, a fact about who built optine, exit |
 
@@ -51,7 +51,8 @@ optine from anywhere. The launcher commands (`/local`, `/remote`,
 | `/review`, `/merge`, `/discard` | Secure Mode: decide on, write in, or throw away staged changes | [Secure Mode](../harnessSandbox/README.md) |
 
 Local sessions (`/local`) list only local models in `/model`; remote
-sessions (`/remote`) list OpenRouter models as well. The list of commands for
+sessions (`/remote`) list the models of every hosted
+provider you saved a key for as well. The list of commands for
 each kind of session and mode comes from `internal/slashCommands`, so the
 palette, `/help` and the launcher never disagree.
 

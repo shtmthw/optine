@@ -3,6 +3,7 @@ package harnessSession
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -37,7 +38,7 @@ type Config struct {
 	// the saved value instead of consulting this field.
 	GitStatus bool
 	// LocalOnly marks /local sessions, which must never switch to remote
-	// (OpenRouter) models via /model. Set once at New, preserved on Load,
+	// (hosted) models via /model. Set once at New, preserved on Load,
 	// never rewritten afterward.
 	LocalOnly bool
 	// ToolCall selects native tool calling for a new session. Load restores the
@@ -59,6 +60,13 @@ type Message struct {
 	Tool       string      `json:"tool,omitempty"` // KindToolResult: the tool that produced it
 	ToolCalls  []ToolCall  `json:"tool_calls,omitempty"`
 	ToolCallID string      `json:"tool_call_id,omitempty"`
+
+	// Raw is a reply exactly as Provider (OpenAI or Anthropic) sent it, as a
+	// JSON list. It holds the model's reasoning, signed or encrypted by the
+	// provider, which only that provider reads and only unchanged. Every
+	// other provider is sent the fields above.
+	Provider string          `json:"provider,omitempty"`
+	Raw      json.RawMessage `json:"raw,omitempty"`
 }
 
 // ToolCall is a provider-neutral tool invocation.
@@ -135,6 +143,13 @@ var OnActiveSession func(uid string)
 func KindFor(provider string, nativeToolCalling bool) Kind {
 	if !nativeToolCalling {
 		return Envelope
+	}
+
+	switch {
+	case strings.EqualFold(provider, "OpenAI"):
+		return OpenAIResponses
+	case strings.EqualFold(provider, "Anthropic"):
+		return AnthropicMessages
 	}
 
 	if strings.EqualFold(provider, "vLLM") || strings.EqualFold(provider, "Openrouter") {

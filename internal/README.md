@@ -17,7 +17,7 @@ flowchart TD
     LOOP --> PROV{Native tool calling?}
     PROV -- yes --> NATIVE[native tool loop]
     PROV -- no --> ENV[JSON envelope loop]
-    NATIVE --> HTTP[(Ollama / vLLM / OpenRouter)]
+    NATIVE --> HTTP[(Ollama / vLLM / OpenRouter / OpenAI / Anthropic)]
     ENV --> HTTP
     HTTP --> DISP[harnessDispatch: route the tool call]
     DISP --> PERM[harnessPermissions: classify, policy, audit]

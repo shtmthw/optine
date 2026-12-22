@@ -99,7 +99,7 @@ func TestSummarizeRejectsEmptyAndUnknown(t *testing.T) {
 		t.Fatalf("no choices error = %v, want ErrNoChoices", err)
 	}
 
-	if _, err := Summarize(context.Background(), "Anthropic", "m", "s", "p"); err == nil || !strings.Contains(err.Error(), "unsupported provider") {
+	if _, err := Summarize(context.Background(), "Gemini", "m", "s", "p"); err == nil || !strings.Contains(err.Error(), "unsupported provider") {
 		t.Fatalf("unknown provider error = %v", err)
 	}
 }

@@ -24,7 +24,8 @@ inside the model's context window.
    interrupted.
 
 Each loop calls the provider (Ollama's `/api/chat`, or the OpenAI-style
-`/v1/chat/completions` of vLLM and OpenRouter), runs every tool call in the
+`/v1/chat/completions` of vLLM and OpenRouter, OpenAI's Responses API, or
+Anthropic's Messages API), runs every tool call in the
 reply through [dispatch and the policies](../harnessPermissions/README.md),
 appends the results and calls again. A run starts with a budget of 10 model
 calls; every round of tool calls adds one more, up to 55 per message, so a
@@ -55,6 +56,8 @@ message that the run did not finish.
 - A malformed HTTP body, an invalid envelope or malformed tool arguments get
   a correction asking the model to send its last turn again. More than 5 in a
   row abort the run.
+- A tool call that OpenAI or Anthropic cut off at the output limit is never
+  run; the model is told to do the work in smaller calls.
 - HTTP 429 is reported as a rate limit, and provider error text is shown
   (cut to 4 KB).
 - A request the provider rejects as too long is shrunk and sent again (see

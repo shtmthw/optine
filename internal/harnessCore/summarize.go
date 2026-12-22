@@ -34,6 +34,9 @@ func Summarize(ctx context.Context, provider, modelName, systemPrompt, prompt st
 		}
 		content, err = summarizeOpenAI(ctx, openRouterChatURL, key, modelName, systemPrompt, prompt)
 
+	case "OpenAI", "Anthropic":
+		content, err = summarizeHosted(ctx, provider, modelName, systemPrompt, prompt)
+
 	default:
 		return "", fmt.Errorf("unsupported provider %q", provider)
 	}

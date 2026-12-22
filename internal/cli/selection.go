@@ -32,8 +32,8 @@ var providers = []option{
 var connections = []option{
 	{value: "Openrouter", label: "OpenRouter   hosted models for /remote"},
 	{value: "Tavily", label: "Tavily       hosted search backend for web_search"},
-	{value: "OpenAI", label: "OpenAI       key is stored; the provider is still in development"},
-	{value: "Anthropic", label: "Anthropic    key is stored; the provider is still in development"},
+	{value: "OpenAI", label: "OpenAI       GPT models for /remote"},
+	{value: "Anthropic", label: "Anthropic    Claude models for /remote"},
 }
 
 // pickSession opens the session picker. It is a variable so tests can drive
@@ -223,7 +223,7 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 		if msg == "/model" {
 			modelProviders := make(map[string]string)
 			modelToolSupport := make(map[string]bool)
-			// Only holds limits that are cheap to get (OpenRouter, vLLM).
+			// Only holds limits that are cheap to get (hosted models, vLLM).
 			// Ollama limits are resolved lazily after selection.
 			modelContextLimits := make(map[string]int)
 
@@ -242,6 +242,22 @@ func RunAgentSession(providerName string, modelName string, nativeToolCalling bo
 			}
 
 			if !sess.LocalOnly {
+				loadOpenRouterCatalog()
+				for _, name := range provider.HostedProviders {
+					if !hasKey(name) {
+						continue
+					}
+					models, err := provider.HostedModels(ctx, name)
+					if err != nil {
+						log.Printf("%s models: %v", name, err)
+						continue
+					}
+					for _, model := range models {
+						modelProviders[model.ID] = name
+						modelToolSupport[model.ID] = true
+						modelContextLimits[model.ID] = model.ContextLength
+					}
+				}
 				for _, model := range provider.AllOpenrouterModels {
 					modelProviders[model.ID] = "Openrouter"
 					modelToolSupport[model.ID] = slices.Contains(model.SupportedParameters, "tools")

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,8 +38,8 @@ func selectConnection(reader *bufio.Reader) error {
 	launcherOut.ok("saved the %s key to %s", connectionLabel(selectedConnection), harnessPermissions.AuthPath)
 
 	switch strings.ToLower(selectedConnection) {
-	case "openrouter":
-		launcherOut.info("run /remote to start a session on an OpenRouter model")
+	case "openrouter", "openai", "anthropic":
+		launcherOut.info("run /remote to start a session on %s", connectionLabel(selectedConnection))
 	case "tavily":
 		launcherOut.info("web_search can now use the tavily crawler in new and resumed sessions")
 	}
@@ -92,7 +93,7 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 	}
 
 	if len(supportedProviderList) == 0 {
-		return fmt.Errorf("no model provider keys saved yet; run /connect and add an OpenRouter key")
+		return fmt.Errorf("no model provider keys saved yet; run /connect and add an OpenRouter, OpenAI or Anthropic key")
 	}
 
 	sort.Strings(supportedProviderList)
@@ -109,7 +110,7 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 
 	apiKey := fileContent.Connections[strings.ToLower(selectedConnection)].APIKey
 
-	authErr := checkApiAuthentication(strings.ToLower(selectedConnection), apiKey)
+	authErr := checkApiAuthentication(reader, strings.ToLower(selectedConnection), apiKey)
 	if authErr != nil {
 		if errors.Is(authErr, invalidApiKey) {
 			return invalidApiKey
@@ -120,7 +121,13 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 	return nil
 }
 
-func checkApiAuthentication(providerName, apiKey string) error {
+// runSession is a variable so tests can see what /remote starts. It is set in
+// init because RunAgentSession leads back to /remote.
+var runSession func(providerName, modelName string, nativeToolCalling bool, contextLimit int, sessionUID string, fromCLI, localOnly bool) error
+
+func init() { runSession = RunAgentSession }
+
+func checkApiAuthentication(reader *bufio.Reader, providerName, apiKey string) error {
 	switch providerName {
 	case "openrouter":
 		var modelData dataTypes.OpenRouterModel
@@ -144,7 +151,30 @@ func checkApiAuthentication(providerName, apiKey string) error {
 		return RunAgentSession("Openrouter", modelData.ID, hasTools, modelData.ContextLength, "", false, false)
 
 	case "openai", "anthropic":
-		return fmt.Errorf("the %s provider is still in development; its key is stored for when it lands", connectionLabel(providerName))
+		name := connectionLabel(providerName)
+
+		var models []provider.HostedModel
+		if err := withSpinner(fmt.Sprintf("Authorizing %s key", name), func() error {
+			loaded, err := provider.LoadHostedModels(context.Background(), name, apiKey)
+			models = loaded
+			return err
+		}); err != nil {
+			return err
+		}
+		launcherOut.ok("%s key authorized", name)
+
+		ids := make([]string, len(models))
+		for i, m := range models {
+			ids[i] = m.ID
+		}
+		selected, err := selectModel(ids, reader)
+		if err != nil {
+			return err
+		}
+		model := models[slices.Index(ids, selected)]
+
+		return runSession(name, model.ID, true, model.ContextLength, "", false, false)
+
 	default:
 		return fmt.Errorf("unrecognized model provider, please select a valid and supported model provider")
 	}

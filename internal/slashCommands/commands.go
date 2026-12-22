@@ -18,7 +18,7 @@ const (
 	// only use local models (Ollama, vLLM).
 	LocalSession
 	// RemoteSession is the agent interface of a /remote session, which can
-	// use hosted OpenRouter models as well as local ones.
+	// use hosted models as well as local ones.
 	RemoteSession
 )
 
@@ -100,7 +100,7 @@ func For(scope Scope) []Command {
 
 	case RemoteSession:
 		return []Command{
-			{Name: "/model", Description: "Switch model: OpenRouter, Ollama or vLLM"},
+			{Name: "/model", Description: "Switch to another hosted or local model"},
 			newSession,
 			{Name: "/resume", Description: "Reopen a saved remote session"},
 			{Name: "/revert", Description: "Restore the files changed by the latest request"},
@@ -115,7 +115,7 @@ func For(scope Scope) []Command {
 	default:
 		return []Command{
 			{Name: "/local", Description: "Start a session on a local model (Ollama or vLLM)"},
-			{Name: "/remote", Description: "Start a session on a hosted model through OpenRouter"},
+			{Name: "/remote", Description: "Start a session on a hosted model (OpenRouter, OpenAI or Anthropic)"},
 			{Name: "/connect", Description: "Save an API key (OpenRouter, Tavily, OpenAI, Anthropic)"},
 			{Name: "/resume", Description: "Resume the latest session saved in this directory"},
 			help, funfact, quit,
