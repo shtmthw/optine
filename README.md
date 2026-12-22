@@ -9,9 +9,9 @@
 ![Status: alpha](https://img.shields.io/badge/status-alpha-7D56F4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-| 3 providers | 2 tool protocols | 5 tools | 2 safety modes | 721 passing tests | 6 direct dependencies |
+| 5 providers | 2 tool protocols | 5 tools | 2 safety modes | 763 passing tests | 8 direct dependencies |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 581 tests + 229 subtests | one Go binary |
+| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 549 tests + 214 subtests | one Go binary |
 
 </div>
 
@@ -74,9 +74,9 @@ your files until you have read it.
   [contextFit_test.go](internal/harnessCore/contextFit_test.go) ·
   [midRunCompact_test.go](internal/harnessCore/midRunCompact_test.go)
 
-On this commit, `go test ./...` runs 534 tests and 187 subtests, all
-passing, in about 13 seconds on a desktop, with Secure Mode's real-sandbox
-tests included. There are 17,374 lines of tests for 20,775 lines of
+On this commit, `go test ./...` runs 549 tests and 214 subtests, all
+passing, in about 10 seconds on a desktop, with Secure Mode's real-sandbox
+tests included. There are 18,490 lines of tests for 22,211 lines of
 production Go. The suite also passes under the race detector, and CI adds
 golangci-lint (staticcheck, unused) and govulncheck.
 
