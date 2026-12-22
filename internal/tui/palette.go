@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/shtmthw/optine/internal/slashCommands"
 )
 
@@ -100,7 +101,7 @@ func (p commandPalette) render(input string, width, maxRows int) []string {
 
 	nameWidth := 0
 	for _, c := range matches {
-		nameWidth = max(nameWidth, runeLen(c.Name))
+		nameWidth = max(nameWidth, cellWidth(c.Name))
 	}
 
 	cursor := clampInt(p.cursor, 0, len(matches)-1)
@@ -115,7 +116,7 @@ func (p commandPalette) render(input string, width, maxRows int) []string {
 		hint = "  " + strconv.Itoa(cursor+1) + "/" + strconv.Itoa(len(matches)) + " · " + paletteHint
 	}
 	if width > 0 {
-		hint = truncateRunes(hint, width)
+		hint = truncateCells(hint, width)
 	}
 	lines = append(lines, hintStyle.Render(hint))
 
@@ -125,28 +126,17 @@ func (p commandPalette) render(input string, width, maxRows int) []string {
 // renderPaletteRow draws one "  /name   description" row. The selected row is
 // a full-width highlight bar.
 func renderPaletteRow(c slashCommands.Command, nameWidth, width int, selected bool) string {
-	name := c.Name + strings.Repeat(" ", max(0, nameWidth-runeLen(c.Name)))
-
-	const lead, gap = "  ", "   "
-	plain := lead + name + gap + describe(c)
-
-	if width > 0 && runeLen(plain) > width {
-		plain = truncateRunes(plain, width)
+	name, desc := "  "+padCells(c.Name, nameWidth), "   "+describe(c)
+	if width > 0 {
+		name = truncateCells(name, width)
+		desc = truncateCells(desc, max(width-cellWidth(name), 0))
 	}
 
 	if selected {
-		if width > 0 {
-			plain += strings.Repeat(" ", max(0, width-runeLen(plain)))
-		}
-		return paletteSelectedStyle.Render(plain)
+		return paletteSelectedStyle.Render(padCells(name+desc, width))
 	}
 
-	// Style the name and description separately on the (possibly
-	// truncated) plain text so the colors never split a rune.
-	runes := []rune(plain)
-	split := min(len(runes), runeLen(lead+name))
-
-	return paletteNameStyle.Render(string(runes[:split])) + paletteDescStyle.Render(string(runes[split:]))
+	return paletteNameStyle.Render(name) + paletteDescStyle.Render(desc)
 }
 
 // describe is a command's description followed by its aliases.
@@ -177,16 +167,32 @@ func renderHelp(content string, width int) string {
 	nameWidth := 0
 	for _, row := range rows {
 		name, _, _ := strings.Cut(row, "\t")
-		nameWidth = max(nameWidth, runeLen(name))
+		nameWidth = max(nameWidth, cellWidth(name))
 	}
 
-	lines := make([]string, 0, len(rows)+1)
+	// Long descriptions wrap in their own column, if it is wide enough.
+	const gap = "   "
+	descWidth := width - 2 - nameWidth - len(gap) // 2: the box's padding
+	name, desc := helpNameStyle, helpDescStyle
+	if width <= 0 {
+		name, desc = lipgloss.NewStyle(), lipgloss.NewStyle()
+	}
+	if descWidth < minWrapWidth {
+		descWidth = 0
+	}
+
+	lines := make([]string, 0, len(rows)+2)
 	for _, row := range rows {
-		name, desc, _ := strings.Cut(row, "\t")
-		if name == "" {
+		command, text, _ := strings.Cut(row, "\t")
+		if command == "" {
 			continue
 		}
-		lines = append(lines, name+strings.Repeat(" ", nameWidth-runeLen(name))+"   "+desc)
+		for i, part := range wrapWords(text, descWidth) {
+			if i > 0 {
+				command = ""
+			}
+			lines = append(lines, name.Render(padCells(command, nameWidth))+desc.Render(gap+part))
+		}
 	}
 	lines = append(lines, "", "type / to pick one")
 

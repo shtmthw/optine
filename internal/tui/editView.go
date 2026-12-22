@@ -23,12 +23,12 @@ import (
 // escapes as runes and could cut mid-sequence. The file name (most important)
 // is preserved longest; the meta tail is shortened first.
 func renderFileHeader(file, meta string, width int) string {
-	if total := runeLen(file) + 2 + runeLen(meta); width > 0 && total > width {
-		if spare := runeLen(meta) - (total - width); spare >= 10 {
-			meta = truncateRunes(meta, spare)
+	if total := cellWidth(file) + 2 + cellWidth(meta); width > 0 && total > width {
+		if spare := cellWidth(meta) - (total - width); spare >= 10 {
+			meta = truncateCells(meta, spare)
 		} else {
-			meta = truncateRunes(meta, 10)
-			file = truncateRunes(file, max(width-2-10, 1))
+			meta = truncateCells(meta, 10)
+			file = truncateCells(file, max(width-2-10, 1))
 		}
 	}
 
@@ -66,7 +66,7 @@ func editTitles(info *harnessTools.EditResult) (old, new string) {
 }
 
 func renderEditColumns(info *harnessTools.EditResult, width int) string {
-	// One border cell separates the panels; each side keeps equal width.
+	// One border cell separates the panels, which share the rest.
 	colW := (width - 1) / 2
 	if colW < 20 {
 		return renderEditStacked(info, width)
@@ -88,14 +88,15 @@ func renderEditColumns(info *harnessTools.EditResult, width int) string {
 
 	// Real panel borders instead of a manual text divider: one continuous
 	// purple rail down the full column height, same color as the quote rail.
+	newW := width - 1 - colW // the new side takes the odd cell
 	left := columnDividerStyle.Render(lipgloss.JoinVertical(lipgloss.Left,
 		oldTitleStyle.Width(colW).Render(oldTitle),
 		oldPanelStyle.Width(colW).Render(strings.Join(oldRows, "\n")),
 	))
 
 	return lipgloss.JoinHorizontal(lipgloss.Top, left, lipgloss.JoinVertical(lipgloss.Left,
-		newTitleStyle.Width(colW).Render(newTitle),
-		newPanelStyle.Width(colW).Render(strings.Join(newRows, "\n")),
+		newTitleStyle.Width(newW).Render(newTitle),
+		newPanelStyle.Width(newW).Render(strings.Join(newRows, "\n")),
 	))
 }
 
@@ -171,7 +172,7 @@ func panelRows(text []string, firstLine, lineNoW, contentW int, empty string) []
 		l = strings.ReplaceAll(l, "\t", "  ")
 		prefix := fmt.Sprintf("%*d │ ", lineNoW, firstLine+i)
 		if contentW > 0 {
-			l = truncateRunes(l, max(contentW-runeLen(prefix), 1))
+			l = truncateCells(l, max(contentW-cellWidth(prefix), 1))
 		}
 		rows = append(rows, prefix+l)
 	}

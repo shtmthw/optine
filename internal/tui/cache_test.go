@@ -14,7 +14,7 @@ func viewMatchesFreshRebuild(t *testing.T, m Model) {
 	t.Helper()
 
 	got := m.View()
-	m.cache.dirty = true
+	m.cache = &renderCache{dirty: true}
 
 	if want := m.View(); got != want {
 		t.Fatalf("cached view differs from a fresh rebuild\n--- cached ---\n%s\n--- fresh ---\n%s",

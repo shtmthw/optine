@@ -61,12 +61,9 @@ func TestWrapWords(t *testing.T) {
 	}
 }
 
-func TestNoSpaceBeforeAndRunLineLen(t *testing.T) {
-	if !noSpaceBefore(".") || noSpaceBefore("word") {
-		t.Fatal("noSpaceBefore is wrong")
-	}
-	line := []styledWord{{text: "end"}, {text: "."}}
-	if got := runLineLen(line); got != 4 { // "end." no space before punctuation
+func TestRunLineLen(t *testing.T) {
+	line := []styledWord{{text: "end"}, {text: ".", glued: true}}
+	if got := runLineLen(line); got != 4 { // "end." the words touch
 		t.Fatalf("runLineLen = %d, want 4", got)
 	}
 	spaced := []styledWord{{text: "a"}, {text: "b"}}
@@ -302,14 +299,14 @@ func TestRenderFileHeaderTruncatesMetaFirst(t *testing.T) {
 
 // quick sanity on the helper the header uses, so width math is exercised.
 func TestTruncateRunes(t *testing.T) {
-	if got := truncateRunes("héllo", 3); runeLen(got) != 3 {
+	if got := truncateCells("héllo", 3); runeLen(got) != 3 {
 		t.Fatalf("truncateRunes = %q", got)
 	}
-	if got := truncateRunes("abc", 5); got != "abc" {
+	if got := truncateCells("abc", 5); got != "abc" {
 		t.Fatalf("truncateRunes passthrough = %q", got)
 	}
 	// n <= 1 returns the first n runes with no ellipsis.
-	if got := truncateRunes("abcdef", 1); got != "a" {
+	if got := truncateCells("abcdef", 1); got != "a" {
 		t.Fatalf("truncateRunes n=1 = %q, want a", got)
 	}
 }

@@ -28,7 +28,9 @@ func AskFunc(tool string, reader *bufio.Reader, arguments map[string]any, conten
 	// Notify the active interface that a prompt is up; the CLI ignores it.
 	approval.Notify()
 
-	log.Print("Allow? [y] once  [a] always (this tool/command)  [N] no: ")
+	if !approval.Attached() { // an interface shows its own buttons
+		log.Print("Allow? [y] once  [a] always (this tool/command)  [N] no: ")
+	}
 
 	line, err := reader.ReadString('\n')
 	if err != nil {
@@ -47,20 +49,19 @@ func AskFunc(tool string, reader *bufio.Reader, arguments map[string]any, conten
 	}
 }
 
-// logRequest shows what the agent wants to run, above the prompt line.
+// logRequest shows what the agent wants to run, above the prompt line. It is
+// one log line, so an interface shows it as one block.
 func logRequest(tool string, arguments map[string]any, content string) error {
-	log.Printf("\nThe agent wants to run:\n  tool: %s", tool)
-
 	encodedArgs, err := json.MarshalIndent(arguments, "  ", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding tool arguments for approval: %w", err)
 	}
 
-	log.Printf("  arguments:\n%s", encodedArgs)
-
+	request := fmt.Sprintf("\nThe agent wants to run:\n  tool: %s\n  arguments: %s", tool, encodedArgs)
 	if strings.TrimSpace(content) != "" {
-		log.Printf("  description: %s", content)
+		request += "\n  description: " + content
 	}
+	log.Print(request)
 
 	return nil
 }

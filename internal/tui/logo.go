@@ -90,7 +90,7 @@ func joinGlyphs(glyphs [][]string) []string {
 // the full logo.
 func logoLines(width int) []string {
 	if width > 0 && width < logoWidth {
-		return []string{wordmark.Render(cutRunes("optine", width))}
+		return []string{wordmark.Render(cutCells("optine", width))}
 	}
 
 	lines := make([]string, len(logoRows))

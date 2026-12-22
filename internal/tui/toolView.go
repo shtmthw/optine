@@ -104,7 +104,9 @@ func (c toolCall) title() string {
 
 func renderToolTitle(call toolCall, width int) string {
 	style, _ := call.styles()
-	return renderPanel(call.title(), width, style)
+	// The arguments were JSON, which can spell control characters that the
+	// message itself does not hold.
+	return renderPanel(showControls(call.title()), width, style)
 }
 
 func renderToolBody(call toolCall, result string, width int) string {
@@ -112,7 +114,29 @@ func renderToolBody(call toolCall, result string, width int) string {
 	if call.name == "read_file" {
 		return renderPanel(strings.Join(readRows(call, result, width), "\n"), width, style)
 	}
-	return renderPanel(strings.ReplaceAll(result, "\t", "  "), width, style)
+	result = strings.ReplaceAll(result, "\t", "  ")
+	if call.name == "bash" && width > 0 {
+		result = colorExitCode(result)
+	}
+	return renderPanel(result, width, style)
+}
+
+// colorExitCode colors the "[exit code N]" line that closes a bash result,
+// green for success and red for a failure, so a failed command stands out.
+func colorExitCode(result string) string {
+	start := strings.LastIndex(result, "\n") + 1
+	last := result[start:]
+	code, ok := strings.CutPrefix(last, "[exit code ")
+	if !ok || !strings.HasSuffix(code, "]") {
+		return result
+	}
+
+	style := exitFailStyle
+	if code == "0]" {
+		style = exitOKStyle
+	}
+
+	return result[:start] + style.Render(last)
 }
 
 // readRows numbers file content from start_line like the write view. Notices
@@ -148,7 +172,7 @@ func readRows(call toolCall, result string, width int) []string {
 
 func renderToolName(name string, width int) string {
 	if width > 0 {
-		name = truncateRunes(name, width)
+		name = truncateCells(name, width)
 	}
 	return toolNameStyle.Render(name)
 }
@@ -158,6 +182,11 @@ func renderToolName(name string, width int) string {
 // true for a tool call, which a directly following result attaches to. An
 // empty rendered string means the message is not shown.
 func (m Model) renderHistoryMessage(message Message, open *toolCall) (rendered string, next *toolCall, header bool) {
+	if open != nil && open.name == "bash" && message.Role == roleToolResult {
+		message.Content = cleanOutput(message.Content)
+	}
+	message.Content = showControls(message.Content)
+
 	switch message.Role {
 	case roleToolCall:
 		call, ok := parseToolCall(message.Content)

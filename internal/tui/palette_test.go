@@ -373,7 +373,7 @@ func TestHeaderBarLayout(t *testing.T) {
 func TestPromptPlaceholder(t *testing.T) {
 	m := newTestModelAt(80, 24)
 
-	if got := plainText(m.renderPrompt()); got != "> "+cursorGlyph+promptPlaceholder {
+	if got := plainText(m.renderPrompt()); got != "> "+promptPlaceholder {
 		t.Fatalf("empty prompt = %q", got)
 	}
 

@@ -54,10 +54,10 @@ func TestClampIntAndCutRunes(t *testing.T) {
 	if clampInt(5, 0, 3) != 3 || clampInt(-1, 0, 3) != 0 || clampInt(2, 0, 3) != 2 {
 		t.Fatal("clampInt is wrong")
 	}
-	if cutRunes("héllo", 3) != "hél" {
-		t.Fatalf("cutRunes counted bytes, got %q", cutRunes("héllo", 3))
+	if cutCells("héllo", 3) != "hél" {
+		t.Fatalf("cutRunes counted bytes, got %q", cutCells("héllo", 3))
 	}
-	if cutRunes("hi", 5) != "hi" {
+	if cutCells("hi", 5) != "hi" {
 		t.Fatal("cutRunes should pass through short strings")
 	}
 }
@@ -395,7 +395,7 @@ func TestViewRendersMetaAndPrompt(t *testing.T) {
 
 	out := m.View()
 	for _, want := range []string{titleSpaced, "Ollama", "test-model", "SESS-1", "Directory: /work", "/ for commands", ">"} {
-		if !strings.Contains(out, want) {
+		if !strings.Contains(plainText(out), want) {
 			t.Fatalf("View missing %q:\n%s", want, out)
 		}
 	}
@@ -416,7 +416,7 @@ func TestRenderPromptWindowsAroundCursor(t *testing.T) {
 	m.input = "0123456789abcdef"
 	m.cursor = len([]rune(m.input))
 
-	got := m.renderPrompt()
+	got := plainText(m.renderPrompt())
 	if !strings.HasPrefix(got, "> ") {
 		t.Fatalf("prompt must start with the marker: %q", got)
 	}
@@ -647,7 +647,7 @@ func TestSessionPickerViewRenders(t *testing.T) {
 	})
 
 	out := m.View()
-	for _, want := range []string{"Select a session", "sess-a", "model-1", "3 messages", "saved"} {
+	for _, want := range []string{"Select a session", "sess-a", "model-1", "3 msgs"} {
 		if !strings.Contains(plainText(out), want) {
 			t.Fatalf("session picker view missing %q:\n%s", want, plainText(out))
 		}

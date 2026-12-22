@@ -58,7 +58,9 @@ func Run(provider string, modelName string, workdir string, sessionUID string, e
 	program := tea.NewProgram(
 		model,
 		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
+		// Motion is reported with no button down too, so buttons, pickers
+		// and the command palette can highlight what is under the mouse.
+		tea.WithMouseAllMotion(),
 	)
 
 	activeProgram = program

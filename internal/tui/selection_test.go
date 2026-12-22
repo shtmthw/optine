@@ -110,7 +110,7 @@ func TestClickCopiesNothing(t *testing.T) {
 	m, _ = mouse(m, tea.MouseActionPress, x, y)
 	m, _ = mouse(m, tea.MouseActionRelease, x, y)
 
-	if len(*copied) != 0 || m.selShown || strings.Contains(m.View(), "\x1b[7m") {
+	if len(*copied) != 0 || m.selShown || strings.Contains(m.View(), "\x1b[7mhello") {
 		t.Fatalf("a click selected something: %q", *copied)
 	}
 }
@@ -152,7 +152,7 @@ func TestSelectionKeysAndScroll(t *testing.T) {
 	}
 
 	m, _ = update(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
-	if m.selShown || strings.Contains(m.View(), "\x1b[7m") {
+	if m.selShown || strings.Contains(m.View(), "\x1b[7mhello") {
 		t.Fatal("a key should end the selection")
 	}
 	if len(*copied) != 1 {

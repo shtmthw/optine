@@ -216,14 +216,14 @@ func fitTableWidths(natural []int, n, width int) []int {
 }
 
 // runLineLen is the visible width of one visual line of words, mirroring
-// renderRunLine's punctuation attachment.
+// renderRunLine's spacing.
 func runLineLen(wl []styledWord) int {
 	n := 0
 	for i, w := range wl {
-		if i > 0 && !noSpaceBefore(w.text) {
+		if i > 0 && !w.glued {
 			n++
 		}
-		n += runeLen(w.text)
+		n += cellWidth(w.text)
 	}
 	return n
 }

@@ -113,7 +113,7 @@ func headerBar(width int, providerName, modelName, sessionUID, workdir string) s
 	// the same clearance on both sides, and the directory cut to what is left.
 	titleWidth := lipgloss.Width(titleSmall)
 	if titleWidth+headerMargin > width {
-		return titleStyle.Render(cutRunes(titleSmall, width))
+		return titleStyle.Render(cutCells(titleSmall, width))
 	}
 
 	c := fitHeaderSide(last(center), width-2*(headerMargin+titleWidth+headerGap), false)

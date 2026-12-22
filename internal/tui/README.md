@@ -21,11 +21,12 @@ arrow-key lists and the hidden key prompt) and the full-screen session view.
     with line numbers,
   - `write_file` shows the new file in a file view,
   - `bash` shows the command and its output in a grey block, ending with the
-    exit code,
+    exit code in green, or in red when the command failed,
   - `web_search` shows only its query.
 - **Approvals.** When the harness needs a decision, the prompt shows what is
   being asked and why, with clickable buttons such as `[y] once`,
-  `[a] always` and `[N] no`. Type the key and press enter, or click.
+  `[a] always` and `[N] no`. Type the key and press enter, or click. Buttons
+  that do not fit one row wrap onto the next.
 - **Secure Mode review.** `/review` draws the list of staged changes and
   each change as colored side-by-side diff blocks, stacked on screens
   narrower than 100 columns. Once answered, the diffs disappear and only a
@@ -51,7 +52,8 @@ conversation.
 
 `/model`, `/resume`, `/rewind` and `/effort` open a picker over the
 conversation. Type to filter, move with the arrow keys, pick with `enter` or
-a click, and cancel with `esc`.
+a click, and cancel with `esc`. The box shrinks to fit narrow and short
+terminals.
 
 ![The /model picker filtered to gemma](../../screenshots/model-picker.png)
 
@@ -65,8 +67,17 @@ selection. On Linux this needs `wl-clipboard` (Wayland) or `xclip`/`xsel`
 
 ## Rendering
 
-The conversation is rendered once and cached, so spinner ticks, typing and
-picker keys only redraw the rows that change, however long the session gets.
+Each message is rendered once and cached, so spinner ticks, typing and new
+messages only draw what changed, however long the session gets. While you are
+scrolled up, new output leaves the text you are reading in place and the
+prompt row says how much there is below.
+
+Text is measured in terminal cells, so Chinese, Japanese, Korean and emoji
+keep panels and tables aligned. Nothing from a tool, a file or a model can
+send control codes to your terminal: `bash` output loses its colors and
+cursor movement, and everywhere else, reviews included, control characters
+show as symbols such as `␛`. Colors adapt to light and dark terminals.
+
 Log lines from the harness are forwarded into the view, and approval
 questions come in through `internal/approval` rather than by matching text.
 

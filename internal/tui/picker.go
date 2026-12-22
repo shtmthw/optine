@@ -101,7 +101,9 @@ func (m *Model) openPicker(msg pickerOpenMsg) {
 	switch msg.kind {
 	case pickerSession:
 		for _, s := range msg.metas {
-			text := fmt.Sprintf("%s  %s  %d messages  saved %s", s.UID, s.Model, s.TotalUserMessages, s.UpdatedAt.Format("2006-01-02 15:04"))
+			// The model goes last: its length varies the most, so the
+			// columns line up and it is what a narrow screen cuts.
+			text := fmt.Sprintf("%s  %s  %4d msgs  %s", s.UID, s.UpdatedAt.Format("2006-01-02 15:04"), s.TotalUserMessages, s.Model)
 			all = append(all, pickerRow{id: s.UID, text: text, search: strings.ToLower(s.UID), meta: s})
 		}
 
@@ -129,6 +131,10 @@ func (m *Model) openPicker(msg pickerOpenMsg) {
 		for _, id := range msg.choices {
 			all = append(all, pickerRow{id: id, text: id, search: strings.ToLower(id)})
 		}
+	}
+
+	for i := range all {
+		all[i].text = showControls(all[i].text)
 	}
 
 	m.picker = pickerState{kind: msg.kind, header: msg.header, all: all, rows: all, current: msg.current, result: msg.result}
@@ -194,10 +200,11 @@ func (m Model) updatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	last := len(p.rows) - 1
 
 	switch msg.String() {
-	case "up", "k":
+	// Letters always go to the search, so only arrows and ctrl keys move.
+	case "up", "ctrl+p":
 		p.cursor = max(p.cursor-1, 0)
 
-	case "down", "j":
+	case "down", "ctrl+n":
 		if p.cursor < last {
 			p.cursor++
 		}
@@ -243,10 +250,10 @@ func (m Model) updatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m Model) updatePickerMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case msg.Button == tea.MouseButtonWheelUp:
-		m.picker.scroll = clampInt(m.picker.scroll-wheelStep, 0, m.pickerMaxScroll())
+		m.scrollPicker(-wheelStep)
 
 	case msg.Button == tea.MouseButtonWheelDown:
-		m.picker.scroll = clampInt(m.picker.scroll+wheelStep, 0, m.pickerMaxScroll())
+		m.scrollPicker(wheelStep)
 
 	case msg.Action == tea.MouseActionMotion:
 		if idx := pickerIndexAt(m.clicks, msg.X, msg.Y); idx >= 0 {
@@ -290,15 +297,45 @@ func (m Model) pickerMaxScroll() int {
 	return max(len(m.picker.rows)-m.pickerVisibleCount(), 0)
 }
 
-// pickerVisibleCount returns how many picker rows fit on screen: up to
-// pickerMaxRows, fewer on a short screen, at least one.
-func (m Model) pickerVisibleCount() int {
-	n := max(min(pickerMaxRows, len(m.picker.rows)), 1)
-	if room := m.height - 6; room > 0 {
-		n = min(n, room)
+// scrollPicker moves the list by delta rows, and the cursor with it once it
+// would leave the screen: enter must never pick a row the user cannot see.
+func (m *Model) scrollPicker(delta int) {
+	p := &m.picker
+	p.scroll = clampInt(p.scroll+delta, 0, m.pickerMaxScroll())
+	p.cursor = clampInt(p.cursor, p.scroll, p.scroll+m.pickerVisibleCount()-1)
+	p.cursor = clampInt(p.cursor, 0, max(len(p.rows)-1, 0))
+}
+
+// pickerLayout fits the box to the screen height: how many list rows it has
+// room for, whether there is space left for blank rows around the header, and
+// whether the search gets a border. The list is as tall as all the rows need,
+// not just the matching ones, so the box keeps its size while filtering.
+func (m Model) pickerLayout() (rows int, roomy, boxedSearch bool) {
+	const (
+		borders, header, search = 2, 1, 3
+		blanks                  = 2
+	)
+
+	rows = clampInt(len(m.picker.all), 1, pickerMaxRows)
+	if m.height <= 0 {
+		return rows, true, true
 	}
 
-	return n
+	room := m.height - borders - header - search
+	if room < 2 {
+		// A bare search line leaves two more rows for the list.
+		return clampInt(room+2, 1, rows), false, false
+	}
+
+	return min(rows, room), room >= rows+blanks, true
+}
+
+// pickerVisibleCount returns how many picker rows are on screen, at least
+// one.
+func (m Model) pickerVisibleCount() int {
+	rows, _, _ := m.pickerLayout()
+
+	return max(min(rows, len(m.picker.rows)), 1)
 }
 
 // ensurePickerCursorVisible keeps the cursor inside the scrolled window.
@@ -376,7 +413,7 @@ func rewindRowText(turn harnessSession.UserTurn) string {
 		preview = "(empty message)"
 	}
 
-	return fmt.Sprintf("#%d  %s", turn.Number, truncateRunes(preview, rewindPreviewMax))
+	return fmt.Sprintf("#%d  %s", turn.Number, truncateCells(preview, rewindPreviewMax))
 }
 
 // rowAt returns rows[i], or the zero value when the slice is shorter.
@@ -396,8 +433,7 @@ func pickerCounter(cursor, total int) string {
 }
 
 // pinPickerCounter pins the counter to the right edge of the search box's
-// text area by padding the query. When the query leaves no room for a gap the
-// old concatenation is kept, so input is never truncated.
+// text area by padding the query.
 func pinPickerCounter(content, counter string, width int) string {
 	gap := max(width, 1) - lipgloss.Width(content) - lipgloss.Width(counter)
 	if gap >= 1 {
@@ -417,49 +453,64 @@ func (m Model) pickerView() string {
 
 	p := m.picker
 	header, placeholder := p.texts()
+	listRows, roomy, boxedSearch := m.pickerLayout()
 	visibleCount := m.pickerVisibleCount()
 	scroll := clampInt(p.scroll, 0, max(len(p.rows)-visibleCount, 0))
-
-	inner := []string{header}
-	for i := scroll; i < min(scroll+visibleCount, len(p.rows)); i++ {
-		row := p.rows[i]
-		current := p.isCurrent(row)
-		switch {
-		case i == p.cursor && current:
-			inner = append(inner, selectedStyle.Render("> "+row.text+pickerCurrentMark))
-		case i == p.cursor:
-			inner = append(inner, selectedStyle.Render("> "+row.text))
-		case current:
-			inner = append(inner, pickerRowStyle.Render("  "+row.text+accentStyle.Render(pickerCurrentMark)))
-		default:
-			inner = append(inner, pickerRowStyle.Render("  "+row.text))
-		}
-	}
-	for len(inner) < 1+pickerMaxRows {
-		inner = append(inner, "")
-	}
 
 	innerWidth := p.width
 	if innerWidth == 0 {
 		innerWidth = p.boxWidth()
 	}
-	searchWidth := max(innerWidth-4, 1)
-
-	content := p.query
-	if content == "" {
-		content = placeholder
+	boxStyle := pickerBoxStyle
+	if !roomy {
+		boxStyle = boxStyle.PaddingTop(0)
 	}
-	content = pinPickerCounter(content, pickerCounter(p.cursor, len(p.rows)), searchWidth-2)
-	inner = append(inner, strings.Split(pickerSearchStyle.Width(searchWidth).Render(content), "\n")...)
+	if m.width > 0 {
+		innerWidth = max(min(innerWidth, m.width-boxStyle.GetHorizontalFrameSize()), 1)
+	}
 
-	rendered := pickerBoxStyle.Render(strings.Join(inner, "\n"))
+	// The key hints after the title are secondary.
+	title, keys := truncateCells(header, innerWidth), ""
+	if i := strings.LastIndex(title, " ("); i > 0 {
+		title, keys = title[:i], title[i:]
+	}
+	inner := []string{userStyle.Render(title) + hintStyle.Render(keys)}
+	if roomy {
+		inner = append(inner, "")
+	}
+	firstRow := len(inner)
+
+	for i := scroll; i < min(scroll+visibleCount, len(p.rows)); i++ {
+		inner = append(inner, renderPickerRow(p.rows[i].text, innerWidth, i == p.cursor, p.isCurrent(p.rows[i])))
+	}
+	if len(p.rows) == 0 {
+		inner = append(inner, pickerRowStyle.Render(hintStyle.Render(truncateCells("no match", max(innerWidth-2, 1)))))
+	}
+	for len(inner) < firstRow+listRows {
+		inner = append(inner, "")
+	}
+
+	counter := pickerCounter(p.cursor, len(p.rows))
+	searchStyle, searchWidth := pickerSearchStyle, innerWidth-pickerSearchStyle.GetHorizontalFrameSize()
+	if !boxedSearch {
+		searchStyle, searchWidth = lipgloss.NewStyle(), innerWidth
+	}
+	room := max(searchWidth-len(counter)-1, 1)
+	content := placeholderWithCursor(placeholder, room)
+	if p.query != "" {
+		content = inputWithCursor(p.query, m.cursor, room)
+	}
+	content = pinPickerCounter(content, hintStyle.Render(counter), searchWidth)
+	inner = append(inner, strings.Split(searchStyle.Render(content), "\n")...)
+
+	rendered := boxStyle.Render(strings.Join(inner, "\n"))
 	box := strings.Split(rendered, "\n")
 	boxWidth := lipgloss.Width(rendered)
 	top := max((m.height-len(box))/2, 0)
 	left := max((m.width-boxWidth)/2, 0)
 
 	c.pickerVisible = true
-	c.pickerFirstRow = top + 3
+	c.pickerFirstRow = top + boxStyle.GetBorderTopSize() + boxStyle.GetPaddingTop() + firstRow
 	c.pickerCount = visibleCount
 	c.pickerOffset = scroll
 	c.pickerTotal = len(p.rows)
@@ -475,4 +526,25 @@ func (m Model) pickerView() string {
 	}
 
 	return strings.Join(out, "\n")
+}
+
+// renderPickerRow draws one row, width cells wide: the selected one as a
+// full-width bar like the command palette's, the current one with its mark.
+func renderPickerRow(text string, width int, selected, current bool) string {
+	mark := ""
+	if current {
+		mark = pickerCurrentMark
+	}
+	lead := "  "
+	if selected {
+		lead = "> "
+	}
+	// 2 is the row's padding.
+	text = lead + truncateCells(text, max(width-2-len(lead)-len(mark), 1))
+
+	if selected {
+		return selectedStyle.Width(width).Render(text + mark)
+	}
+
+	return pickerRowStyle.Render(text + accentStyle.Render(mark))
 }

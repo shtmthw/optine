@@ -69,7 +69,8 @@ type Message struct {
 
 // approvalOption is one clickable "[y] once" style hotspot.
 type approvalOption struct {
-	start, end int // column range [start, end) on the options row
+	row        int // counted from the first row of buttons
+	start, end int // column range [start, end) on that row
 	answer     string
 }
 
@@ -188,7 +189,7 @@ type Model struct {
 
 // clickTargets is written by View and read by Update.
 type clickTargets struct {
-	row       int // screen row of the approval buttons
+	row       int // screen row the approval buttons start on
 	opts      []approvalOption
 	visible   bool // whether the buttons are on screen right now
 	maxScroll int  // largest valid Model.scroll for the current content
@@ -385,12 +386,12 @@ func sendApproval(ch chan<- string, answer string) tea.Cmd {
 
 // optionAt returns the answer of the approval button at cell (x, y), or "" if none.
 func optionAt(c *clickTargets, x, y int) string {
-	if !c.visible || y != c.row {
+	if !c.visible {
 		return ""
 	}
 
 	for _, opt := range c.opts {
-		if x >= opt.start && x < opt.end {
+		if y == c.row+opt.row && x >= opt.start && x < opt.end {
 			return opt.answer
 		}
 	}
@@ -403,6 +404,31 @@ func optionAt(c *clickTargets, x, y int) string {
 // ---------------------------------------------------------------------------
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.scroll <= 0 || m.picker.active() {
+		return m.handle(msg)
+	}
+
+	// The scroll offset counts from the bottom, so lines added while the
+	// user reads further up would push that text away. Grow the offset with
+	// them, unless the message itself scrolled or changed the layout.
+	before := m.historyHeight()
+	updated, cmd := m.handle(msg)
+	next, ok := updated.(Model)
+	if ok && next.scroll == m.scroll && next.width == m.width && next.height == m.height {
+		next.scroll = max(next.scroll+next.historyHeight()-before, 0)
+		return next, cmd
+	}
+
+	return updated, cmd
+}
+
+// historyHeight is the number of lines in the whole conversation.
+func (m Model) historyHeight() int {
+	static, live, _, _ := m.historyLines()
+	return len(static) + len(live)
+}
+
+func (m Model) handle(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case tea.KeyMsg:
@@ -414,6 +440,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.height = msg.Height
 		m.width = msg.Width
+		if m.picker.active() {
+			m.ensurePickerCursorVisible()
+		}
 
 	case agentFinishedMsg:
 		m.finishRun(msg)
@@ -674,8 +703,6 @@ func (m Model) updateInputKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m.submit()
 
-	// Keyboard scroll: mouse reporting (and with it the wheel) is off
-	// outside approval prompts, so history needs keys.
 	case "pgup":
 		m.scroll = m.scrolledBy(m.pageSize())
 
@@ -820,6 +847,14 @@ func (m Model) updateMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case msg.Button == tea.MouseButtonWheelDown:
 		m.scroll = m.scrolledBy(-wheelStep)
 
+	case msg.Action == tea.MouseActionMotion && m.selecting && msg.Button == tea.MouseButtonNone:
+		// The button was let go outside the window, where the terminal
+		// does not report it.
+		m.selecting = false
+		if m.selShown {
+			return m.copySelection()
+		}
+
 	case msg.Action == tea.MouseActionMotion && m.selecting:
 		m.selHead = m.historyPoint(msg.X, msg.Y)
 		m.selShown = m.selHead != m.selAnchor
@@ -907,7 +942,7 @@ func (m Model) selectionCols(line int) (a, b int, ok bool) {
 // selectedText is the selected history as plain text: styles stripped and
 // the padding panels leave at line ends trimmed.
 func (m Model) selectedText() string {
-	static, live, _ := m.historyLines()
+	static, live, _, _ := m.historyLines()
 	lines := append(append([]string{}, static...), live...)
 	from, to := m.selectionSpan()
 

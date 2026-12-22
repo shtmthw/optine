@@ -23,8 +23,13 @@ var ErrNotInteractive = errors.New("terminal is not interactive")
 func Banner(width int, commands []slashCommands.Command) string {
 	var b strings.Builder
 
+	logoRoom := width
+	if width > 0 {
+		logoRoom = max(width-2, 1) // 2: the left margin
+	}
+
 	b.WriteString("\n")
-	for _, line := range logoLines(width) {
+	for _, line := range logoLines(logoRoom) {
 		b.WriteString("  " + line + "\n")
 	}
 	b.WriteString("  " + taglineStyle.Render(tagline) + "\n\n")
@@ -33,7 +38,7 @@ func Banner(width int, commands []slashCommands.Command) string {
 
 	nameWidth := 0
 	for _, c := range commands {
-		nameWidth = max(nameWidth, runeLen(c.Name))
+		nameWidth = max(nameWidth, cellWidth(c.Name))
 	}
 	for _, c := range commands {
 		b.WriteString(renderPaletteRow(c, nameWidth, width, false) + "\n")
@@ -180,15 +185,15 @@ func (m commandPromptModel) View() string {
 		if m.input == "" {
 			return ""
 		}
-		return launcherPromptStyle.Render("❯ ") + launcherDoneStyle.Render(m.input) + "\n"
+		return promptStyle.Render("❯ ") + launcherDoneStyle.Render(m.input) + "\n"
 	}
 
 	var b strings.Builder
 
-	b.WriteString(launcherPromptStyle.Render("❯ ") + inputWithCursor(m.input, m.cursor, m.width-2))
+	b.WriteString(promptStyle.Render("❯ ") + inputWithCursor(m.input, m.cursor, m.width-2))
 
 	if m.notice != "" {
-		b.WriteString("\n" + noticeStyle.Render(truncateRunes("  "+m.notice, max(m.width, 1))))
+		b.WriteString("\n" + noticeStyle.Render(truncateCells("  "+m.notice, max(m.width, 1))))
 	}
 
 	maxRows := paletteMaxRows
@@ -358,7 +363,7 @@ func (m selectModel) View() string {
 
 	var b strings.Builder
 
-	b.WriteString(launcherPromptStyle.Render("? ") + userStyle.Render(m.title))
+	b.WriteString(promptStyle.Render("? ") + userStyle.Render(m.title))
 	if m.query != "" {
 		b.WriteString("  " + launcherDoneStyle.Render("filter: "+m.query))
 	}
@@ -371,12 +376,12 @@ func (m selectModel) View() string {
 	for i := m.scroll; i < min(len(m.choices), m.scroll+rows); i++ {
 		line := "  " + m.choices[i]
 		if m.width > 0 {
-			line = truncateRunes(line, m.width)
+			line = truncateCells(line, m.width)
 		}
 		if i == m.cursor {
 			line = "❯ " + strings.TrimPrefix(line, "  ")
 			if m.width > 0 {
-				line += strings.Repeat(" ", max(0, m.width-runeLen(line)))
+				line += strings.Repeat(" ", max(0, m.width-cellWidth(line)))
 			}
 			line = paletteSelectedStyle.Render(line)
 		}
@@ -387,7 +392,11 @@ func (m selectModel) View() string {
 	if len(m.choices) > rows {
 		hint = pickerCounter(m.cursor, len(m.choices)) + " · " + hint
 	}
-	b.WriteString("\n" + hintStyle.Render(truncateRunes("  "+hint, max(m.width, len(hint)+2))))
+	hint = "  " + hint
+	if m.width > 0 {
+		hint = truncateCells(hint, m.width)
+	}
+	b.WriteString("\n" + hintStyle.Render(hint))
 
 	return b.String()
 }
@@ -415,6 +424,7 @@ func Select(title string, options []string) (choice string, ok bool, err error) 
 type secretModel struct {
 	label    string
 	value    []rune
+	width    int
 	done     bool
 	canceled bool
 }
@@ -422,6 +432,9 @@ type secretModel struct {
 func (m secretModel) Init() tea.Cmd { return nil }
 
 func (m secretModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.width = size.Width
+	}
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -464,9 +477,17 @@ func (m secretModel) View() string {
 		return cancelledRecord(m.label)
 	}
 
-	return launcherPromptStyle.Render("? ") + userStyle.Render(m.label) + " " +
-		strings.Repeat("•", len(m.value)) + cursorGlyph + "\n" +
-		hintStyle.Render("  input is hidden · paste with your terminal's paste shortcut · enter save · esc cancel")
+	// API keys are longer than the row, so the dots stop where it ends and
+	// the cursor stays on screen.
+	dots := len(m.value)
+	hint := "  input is hidden · paste with your terminal's paste shortcut · enter save · esc cancel"
+	if m.width > 0 {
+		dots = clampInt(dots, 0, max(m.width-cellWidth("? "+m.label+" "+cursorGlyph), 0))
+		hint = truncateCells(hint, m.width)
+	}
+
+	return promptStyle.Render("? ") + userStyle.Render(m.label) + " " +
+		strings.Repeat("•", dots) + cursorGlyph + "\n" + hintStyle.Render(hint)
 }
 
 // PromptSecret reads a line without echoing it, for API keys. ok is false

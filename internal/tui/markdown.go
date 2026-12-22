@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -18,12 +21,21 @@ import (
 // prompt already pins itself, and wrapping into <20 columns is unreadable.
 const minWrapWidth = 20
 
-// wrapWords word-wraps one paragraph (no newlines) to width runes. Overlong
+// wrapWords word-wraps one paragraph (no newlines) to width cells. Overlong
 // words (URLs) are hard-broken. Tabs are expanded first so width math holds.
 func wrapWords(s string, width int) []string {
 	s = strings.ReplaceAll(s, "\t", "  ")
-	if width <= 0 || runeLen(s) <= width {
+	if width <= 0 || cellWidth(s) <= width {
 		return []string{s}
+	}
+	// Indented text (a listing, JSON) keeps its indent on every line.
+	if indent := leadingSpaces(s); indent > 0 && indent <= width/2 {
+		pad := strings.Repeat(" ", indent)
+		lines := wrapWords(s[indent:], width-indent)
+		for i := range lines {
+			lines[i] = pad + lines[i]
+		}
+		return lines
 	}
 	words := strings.Fields(s)
 	if len(words) == 0 {
@@ -38,15 +50,15 @@ func wrapWords(s string, width int) []string {
 		}
 	}
 	for _, w := range words {
-		for runeLen(w) > width {
+		for cellWidth(w) > width {
 			flush()
-			r := []rune(w)
-			lines = append(lines, string(r[:width]))
-			w = string(r[width:])
+			var head string
+			head, w = splitCells(w, width)
+			lines = append(lines, head)
 		}
 		if cur == "" {
 			cur = w
-		} else if runeLen(cur)+1+runeLen(w) <= width {
+		} else if cellWidth(cur)+1+cellWidth(w) <= width {
 			cur += " " + w
 		} else {
 			flush()
@@ -57,11 +69,16 @@ func wrapWords(s string, width int) []string {
 	return lines
 }
 
+// leadingSpaces counts the spaces s starts with.
+func leadingSpaces(s string) int {
+	return len(s) - len(strings.TrimLeft(s, " "))
+}
+
 // truncateLine caps one line (code fences, which must not reflow).
 func truncateLine(s string, width int) string {
 	s = strings.ReplaceAll(s, "\t", "  ")
-	if width > 0 && runeLen(s) > width {
-		return truncateRunes(s, width)
+	if width > 0 && cellWidth(s) > width {
+		return truncateCells(s, width)
 	}
 	return s
 }
@@ -72,10 +89,14 @@ type textRun struct {
 	bold, italic, code bool
 }
 
-// styledWord is one wrappable word keeping its inline styles.
+// styledWord is one word keeping its inline styles. A word that is glued
+// touches the one before it in the source, as the "." of "`code`." does, so
+// it is drawn without a space and never wraps away from it.
 type styledWord struct {
 	text string
 	textRun
+	glued bool
+	run   int // index of the run the word came from
 }
 
 // parseInline splits one line into styled runs. Code spans win over emphasis
@@ -183,48 +204,96 @@ func parseInline(s string) []textRun {
 	return runs
 }
 
-// wrapRuns fills visual lines to width measuring visible runes; words keep
-// their styles and overlong words hard-break keeping them.
-func wrapRuns(runs []textRun, width int) [][]styledWord {
+// splitWords cuts runs into words, noting which ones touch.
+func splitWords(runs []textRun) []styledWord {
 	var words []styledWord
-	for _, rn := range runs {
-		for _, f := range strings.Fields(rn.text) {
-			words = append(words, styledWord{f, rn})
+	touching := false // the text so far ends without a space
+	for i, rn := range runs {
+		for j, f := range strings.Fields(rn.text) {
+			glued := j == 0 && touching && !startsWithSpace(rn.text)
+			words = append(words, styledWord{text: f, textRun: rn, glued: glued, run: i})
+			touching = true
+		}
+		if endsWithSpace(rn.text) {
+			touching = false
 		}
 	}
+
+	return words
+}
+
+func startsWithSpace(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsSpace(r)
+}
+
+func endsWithSpace(s string) bool {
+	r, _ := utf8.DecodeLastRuneInString(s)
+	return unicode.IsSpace(r)
+}
+
+// wrapRuns fills visual lines to width cells; words keep their styles,
+// words that touch stay together, and overlong ones hard-break.
+func wrapRuns(runs []textRun, width int) [][]styledWord {
+	words := splitWords(runs)
 	if len(words) == 0 {
 		return nil
 	}
 	if width <= 0 {
 		return [][]styledWord{words}
 	}
+
 	var lines [][]styledWord
-	cur := []styledWord{}
+	var cur []styledWord
 	curLen := 0
 	flush := func() {
 		if len(cur) > 0 {
 			lines = append(lines, cur)
-			cur = nil
-			curLen = 0
+			cur, curLen = nil, 0
 		}
 	}
-	for _, w := range words {
-		for runeLen(w.text) > width {
-			flush()
-			r := []rune(w.text)
-			lines = append(lines, []styledWord{{string(r[:width]), w.textRun}})
-			w.text = string(r[width:])
+
+	for start := 0; start < len(words); {
+		// A group is a word and everything glued to it.
+		end, groupLen := start+1, cellWidth(words[start].text)
+		for end < len(words) && words[end].glued {
+			groupLen += cellWidth(words[end].text)
+			end++
 		}
-		if curLen == 0 {
-			cur, curLen = []styledWord{w}, runeLen(w.text)
-		} else if curLen+1+runeLen(w.text) <= width {
-			cur, curLen = append(cur, w), curLen+1+runeLen(w.text)
-		} else {
+		group := words[start:end]
+		start = end
+
+		if curLen > 0 && curLen+1+groupLen > width {
 			flush()
-			cur, curLen = []styledWord{w}, runeLen(w.text)
+		}
+		if groupLen <= width {
+			if curLen > 0 {
+				curLen++
+			}
+			cur, curLen = append(cur, group...), curLen+groupLen
+			continue
+		}
+
+		// Too long for any line: fill lines piece by piece.
+		for _, w := range group {
+			for curLen+cellWidth(w.text) > width {
+				if curLen > 0 && cutCells(w.text, width-curLen) == "" {
+					flush() // not even one character fits here
+					continue
+				}
+				piece := w
+				piece.text, w.text = splitCells(w.text, width-curLen)
+				cur, curLen = append(cur, piece), curLen+cellWidth(piece.text)
+				w.glued = true
+				flush()
+			}
+			if w.text != "" {
+				cur, curLen = append(cur, w), curLen+cellWidth(w.text)
+			}
 		}
 	}
 	flush()
+
 	return lines
 }
 
@@ -244,37 +313,30 @@ func mergeInline(base lipgloss.Style, rn textRun) lipgloss.Style {
 	return s
 }
 
-// renderRunLine joins one visual line, spaces inheriting the previous word's
-// style so code spans don't stripe. Leading punctuation (",", ".", …) attaches
-// to the previous word without a gap.
+// renderRunLine joins one visual line. A space inside a run takes its style,
+// so a code span of several words is one block; a space between runs is
+// plain, so the fill of a code span ends where the code does.
 func renderRunLine(words []styledWord, base lipgloss.Style) string {
 	var b strings.Builder
 	for i, w := range words {
-		if i > 0 && !noSpaceBefore(w.text) {
-			b.WriteString(mergeInline(base, words[i-1].textRun).Render(" "))
+		text := w.text
+		if i > 0 && !w.glued {
+			if words[i-1].run == w.run {
+				text = " " + text
+			} else {
+				b.WriteString(base.Render(" "))
+			}
 		}
-		b.WriteString(mergeInline(base, w.textRun).Render(w.text))
+		b.WriteString(mergeInline(base, w.textRun).Render(text))
 	}
 	return b.String()
 }
 
-// noSpaceBefore reports punctuation that hugs the previous word.
-func noSpaceBefore(w string) bool {
-	if w == "" {
-		return true
-	}
-	switch []rune(w)[0] {
-	case ',', '.', ';', ':', '!', '?', '%', ')', ']', '}', '’', '”':
-		return true
-	}
-	return false
-}
-
 // renderAgentContent lays out model text for the terminal width: prose is
 // word-wrapped with **bold**, *italic* and `code` interpreted, "> " quotes
-// get a purple rail, "# " headings go bold, fenced code becomes a dark panel
-// (never reflowed), GitHub-style tables become real columns, and runs of
-// blank lines collapse to one.
+// get a purple rail, "# " headings go bold, list items hang behind their
+// bullet, fenced code becomes a dark panel (never reflowed), GitHub-style
+// tables become real columns, and runs of blank lines collapse to one.
 func renderAgentContent(content string, width int) string {
 	if width < minWrapWidth {
 		return agentStyle.Render(content)
@@ -298,7 +360,7 @@ func renderAgentContent(content string, width int) string {
 		fenceLines = nil
 	}
 
-	for i, lines := 0, strings.Split(content, "\n"); i < len(lines); i++ {
+	for i, lines := 0, strings.Split(strings.Trim(content, "\n"), "\n"); i < len(lines); i++ {
 		line := lines[i]
 		trimmed := strings.TrimLeft(line, " \t")
 
@@ -340,10 +402,12 @@ func renderAgentContent(content string, width int) string {
 		switch {
 		case strings.HasPrefix(trimmed, ">"):
 			out = appendWrapped(out, strings.TrimLeft(trimmed[1:], " "), width-2, accentStyle.Render("│ "), quoteTextBase)
-		case strings.HasPrefix(trimmed, "#"):
+		case headingPattern.MatchString(trimmed):
 			out = appendWrapped(out, strings.TrimLeft(strings.TrimLeft(trimmed, "#"), " "), width, "", headingStyle)
+		case rulePattern.MatchString(trimmed):
+			out = append(out, renderRule(hintStyle, width))
 		default:
-			out = appendWrapped(out, line, width, "", agentStyle)
+			out = appendIndented(out, line, width)
 		}
 	}
 
@@ -352,6 +416,41 @@ func renderAgentContent(content string, width int) string {
 	}
 
 	return strings.Join(out, "\n")
+}
+
+var (
+	headingPattern = regexp.MustCompile(`^#{1,6}\s+\S`)
+	rulePattern    = regexp.MustCompile(`^(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$`)
+	listPattern    = regexp.MustCompile(`^(?:[-*+]|\d{1,9}[.)])\s+`)
+)
+
+// appendIndented adds a prose line or list item, keeping its indent. The
+// bullet or number of a list item stands alone and wrapped lines hang behind
+// it, so nested lists keep their shape.
+func appendIndented(out []string, line string, width int) []string {
+	line = strings.ReplaceAll(line, "\t", "  ")
+	text := strings.TrimLeft(line, " ")
+	// Deep nesting on a narrow screen gives up its indent before its text.
+	indent := strings.Repeat(" ", min(leadingSpaces(line), width/3))
+
+	marker := listPattern.FindString(text)
+	if marker == "" {
+		return appendWrapped(out, text, width-len(indent), indent, agentStyle)
+	}
+
+	text = text[len(marker):]
+	if marker = strings.TrimSpace(marker); strings.Contains("-*+", marker) {
+		marker = "•"
+	}
+	hang := indent + strings.Repeat(" ", cellWidth(marker)+1)
+
+	first := len(out)
+	out = appendWrapped(out, text, width-len(hang), hang, agentStyle)
+	if first < len(out) {
+		out[first] = indent + accentStyle.Render(marker) + " " + strings.TrimPrefix(out[first], hang)
+	}
+
+	return out
 }
 
 // appendWrapped adds markdown text to out as wrapped visual lines in base,
@@ -376,13 +475,13 @@ func renderPlainWrapped(content string, width int, style lipgloss.Style, firstPr
 	}
 
 	var out []string
-	for _, line := range strings.Split(content, "\n") {
+	for _, line := range strings.Split(strings.Trim(content, "\n"), "\n") {
 		if strings.TrimSpace(line) == "" {
 			out = append(out, "")
 			continue
 		}
 		prefix := firstPrefix
-		for _, wl := range wrapWords(line, width-runeLen(prefix)) {
+		for _, wl := range wrapWords(line, width-max(cellWidth(firstPrefix), cellWidth(restPrefix))) {
 			out = append(out, style.Render(prefix+wl))
 			prefix = restPrefix
 		}

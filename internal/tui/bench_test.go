@@ -90,18 +90,37 @@ func BenchmarkViewApprovalHover(b *testing.B) {
 // BenchmarkViewSessionPicker draws the /resume picker over many saved
 // sessions, the frame redrawn on every key while it is open.
 func BenchmarkViewSessionPicker(b *testing.B) {
-	metas := make([]harnessSession.Meta, 300)
-	for i := range metas {
-		metas[i] = harnessSession.Meta{UID: fmt.Sprintf("20260102T030400Z-%08x", i), Model: "qwen3:8b", TotalUserMessages: i, UpdatedAt: time.Unix(int64(i)*3600, 0).UTC()}
-	}
-
 	m := newTestModelAt(120, 40)
-	next, _ := m.Update(pickerOpenMsg{kind: pickerSession, metas: metas, result: make(chan string, 1)})
+	next, _ := m.Update(pickerOpenMsg{kind: pickerSession, metas: benchMetas(300), result: make(chan string, 1)})
 	m = next.(Model)
 	b.ReportAllocs()
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
+}
+
+// benchMetas returns n saved sessions.
+func benchMetas(n int) []harnessSession.Meta {
+	metas := make([]harnessSession.Meta, n)
+	for i := range metas {
+		metas[i] = harnessSession.Meta{UID: fmt.Sprintf("20260102T030400Z-%08x", i), Model: "qwen3:8b", TotalUserMessages: i, UpdatedAt: time.Unix(int64(i)*3600, 0).UTC()}
+	}
+
+	return metas
+}
+
+// BenchmarkAppendMessage adds one message to a long conversation, which is
+// what every tool call and reply of a run does.
+func BenchmarkAppendMessage(b *testing.B) {
+	base := benchmarkModel(200)
+	_ = base.View()
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		m, _ := update(base, logLineMsg{text: "a new line " + fmt.Sprint(i)})
 		_ = m.View()
 	}
 }

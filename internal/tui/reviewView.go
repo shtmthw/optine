@@ -83,31 +83,31 @@ const (
 )
 
 var (
-	riskStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203"))
-	reviewNote     = lipgloss.NewStyle().Italic(true).Foreground(colorSilver)
+	riskStyle      = lipgloss.NewStyle().Bold(true).Foreground(textRed)
+	reviewNote     = lipgloss.NewStyle().Italic(true).Foreground(textSilver)
 	contextCell    = lipgloss.NewStyle().Foreground(colorSilver).Background(colorCodeFill).Padding(0, 1)
-	emptyCell      = lipgloss.NewStyle().Foreground(colorHint).Background(lipgloss.Color("234")).Padding(0, 1)
+	emptyCell      = lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Background(lipgloss.Color("234")).Padding(0, 1)
 	removedCell    = oldPanelStyle
 	addedCell      = newPanelStyle
-	hunkStyle      = lipgloss.NewStyle().Italic(true).Foreground(colorLavender)
+	hunkStyle      = lipgloss.NewStyle().Italic(true).Foreground(textLavender)
 	listTitleStyle = panelTitleBase.Background(colorAccent)
 	reviewDivider  = lipgloss.NewStyle().Foreground(colorAccent)
 
 	badgeStyles = map[string]lipgloss.Style{
-		"added":        lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42")),
-		"modified":     lipgloss.NewStyle().Bold(true).Foreground(colorYellow),
-		"deleted":      lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")),
+		"added":        lipgloss.NewStyle().Bold(true).Foreground(textGreen),
+		"modified":     lipgloss.NewStyle().Bold(true).Foreground(textYellow),
+		"deleted":      lipgloss.NewStyle().Bold(true).Foreground(textRed),
 		"mode changed": lipgloss.NewStyle().Bold(true).Foreground(colorAccent),
-		"group":        lipgloss.NewStyle().Bold(true).Foreground(colorLavender),
-		"merged":       lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42")),
-		"rejected":     lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")),
-		"failed":       lipgloss.NewStyle().Bold(true).Foreground(colorYellow),
-		"kept":         lipgloss.NewStyle().Bold(true).Foreground(colorSilver),
-		"restored":     lipgloss.NewStyle().Bold(true).Foreground(colorLavender),
-		"accepted":     lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("42")),
-		"skipped":      lipgloss.NewStyle().Foreground(colorMuted),
-		"stale":        lipgloss.NewStyle().Bold(true).Foreground(colorYellow),
-		"discarded":    lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("203")),
+		"group":        lipgloss.NewStyle().Bold(true).Foreground(textLavender),
+		"merged":       lipgloss.NewStyle().Bold(true).Foreground(textGreen),
+		"rejected":     lipgloss.NewStyle().Bold(true).Foreground(textRed),
+		"failed":       lipgloss.NewStyle().Bold(true).Foreground(textYellow),
+		"kept":         lipgloss.NewStyle().Bold(true).Foreground(textSilver),
+		"restored":     lipgloss.NewStyle().Bold(true).Foreground(textLavender),
+		"accepted":     lipgloss.NewStyle().Bold(true).Foreground(textGreen),
+		"skipped":      lipgloss.NewStyle().Foreground(textMuted),
+		"stale":        lipgloss.NewStyle().Bold(true).Foreground(textYellow),
+		"discarded":    lipgloss.NewStyle().Bold(true).Foreground(textRed),
 	}
 	badgeText = map[string]string{
 		"added": "+ added", "modified": "~ modified", "deleted": "- deleted", "mode changed": "± mode",
@@ -124,7 +124,7 @@ const badgeWidth = 13
 // a long list of files cannot fill the screen.
 const reviewRowsShown = 8
 
-var expanderStyle = lipgloss.NewStyle().Foreground(colorLavender).Underline(true)
+var expanderStyle = lipgloss.NewStyle().Foreground(textLavender).Underline(true)
 
 // renderReviewAt draws b, its whole list when expanded. expander is the
 // line of its clickable "show more" or "show fewer" row, -1 for none.
@@ -138,13 +138,18 @@ func renderReviewAt(b *ReviewBlock, width int, expanded bool) (rendered string, 
 	if b.Rule {
 		parts = append(parts, renderRule(reviewRuleStyle, width))
 	}
+	b = b.clean()
 	switch {
 	case b.Title != "" && len(b.Rows) > 0 && len(b.Diff) == 0:
 		// A list (the staged changes, a merge's result) gets a title bar; a
 		// file gets the file header the edit view uses.
 		title := listTitleStyle.Render(b.Title)
-		if b.Meta != "" {
-			title += "  " + accentItalicStyle.Render(truncateRunes(b.Meta, max(width-lipgloss.Width(title)-2, 10)))
+		if room := width - lipgloss.Width(title) - 2; b.Meta != "" && (width <= 0 || room >= 10) {
+			meta := b.Meta
+			if width > 0 {
+				meta = truncateCells(meta, room)
+			}
+			title += "  " + accentItalicStyle.Render(meta)
 		}
 		parts = append(parts, title)
 	case b.Title != "":
@@ -215,6 +220,26 @@ func renderReviewAt(b *ReviewBlock, width int, expanded bool) (rendered string, 
 	}
 
 	return strings.Join(parts, "\n"), expander
+}
+
+// clean returns b with its text made safe to draw; file names and contents
+// are the agent's to choose.
+func (b *ReviewBlock) clean() *ReviewBlock {
+	c := *b
+	c.Title, c.Meta, c.Risk = showControls(b.Title), showControls(b.Meta), showControls(b.Risk)
+	c.Notes, c.Diff = make([]string, len(b.Notes)), make([]string, len(b.Diff))
+	for i, n := range b.Notes {
+		c.Notes[i] = showControls(n)
+	}
+	for i, l := range b.Diff {
+		c.Diff[i] = showControls(l)
+	}
+	c.Rows = make([]ReviewRow, len(b.Rows))
+	for i, r := range b.Rows {
+		c.Rows[i] = ReviewRow{Kind: r.Kind, Text: showControls(r.Text), Risk: showControls(r.Risk)}
+	}
+
+	return &c
 }
 
 // diffRow is one row of a side-by-side diff: a line of your file, of the
@@ -309,7 +334,7 @@ func renderDiffSingle(rows []diffRow, title string, titleStyle lipgloss.Style, o
 	out := []string{titleStyle.Width(w).Render(title)}
 	for _, r := range rows {
 		if r.sep != "" {
-			out = append(out, hunkStyle.Render(truncateRunes(r.sep, w)))
+			out = append(out, hunkStyle.Render(truncateCells(r.sep, w)))
 			continue
 		}
 		if old {
@@ -332,17 +357,18 @@ func diffNumberWidth(rows []diffRow) int {
 }
 
 func renderDiffColumns(rows []diffRow, left, right string, width int) string {
-	colW := (width - 1) / 2
+	oldW := (width - 1) / 2
+	newW := width - 1 - oldW // the new side takes the odd cell
 	numW := diffNumberWidth(rows)
 	divider := reviewDivider.Render("│")
 
-	out := []string{oldTitleStyle.Width(colW).Render("— "+left) + divider + newTitleStyle.Width(colW).Render("+ "+right)}
+	out := []string{oldTitleStyle.Width(oldW).Render("— "+left) + divider + newTitleStyle.Width(newW).Render("+ "+right)}
 	for _, r := range rows {
 		if r.sep != "" {
-			out = append(out, hunkStyle.Render(truncateRunes(r.sep, width)))
+			out = append(out, hunkStyle.Render(truncateCells(r.sep, width)))
 			continue
 		}
-		out = append(out, diffCell(r.oldNo, r.oldText, r.oldKind, colW, numW)+divider+diffCell(r.newNo, r.newText, r.newKind, colW, numW))
+		out = append(out, diffCell(r.oldNo, r.oldText, r.oldKind, oldW, numW)+divider+diffCell(r.newNo, r.newText, r.newKind, newW, numW))
 	}
 
 	return strings.Join(out, "\n")
@@ -354,11 +380,15 @@ func renderDiffStacked(rows []diffRow, left, right string, width int) string {
 	w := max(width, 20)
 	numW := diffNumberWidth(rows)
 
-	out := []string{oldTitleStyle.Render("— "+left) + " " + newTitleStyle.Render("+ "+right)}
+	titles := []string{oldTitleStyle.Render("— " + left), newTitleStyle.Render("+ " + right)}
+	out := []string{strings.Join(titles, " ")}
+	if lipgloss.Width(out[0]) > w {
+		out = titles
+	}
 	line := func(oldNo, newNo int, text string, style lipgloss.Style) string {
 		gutter := fmt.Sprintf("%*s %*s │ ", numW, numOrBlank(oldNo), numW, numOrBlank(newNo))
 		text = gutter + strings.ReplaceAll(text, "\t", "  ")
-		return style.Width(w).Render(truncateRunes(text, max(w-2, 1)))
+		return style.Width(w).Render(truncateCells(text, max(w-2, 1)))
 	}
 
 	// A run of changed rows shows all its removed lines, then all its added
@@ -372,7 +402,7 @@ func renderDiffStacked(rows []diffRow, left, right string, width int) string {
 		switch {
 		case r.sep != "":
 			flush()
-			out = append(out, hunkStyle.Render(truncateRunes(r.sep, w)))
+			out = append(out, hunkStyle.Render(truncateCells(r.sep, w)))
 		case r.oldKind == ' ':
 			flush()
 			out = append(out, line(r.oldNo, r.newNo, " "+r.oldText, contextCell))
@@ -406,7 +436,7 @@ func diffCell(no int, text string, kind byte, colW, numW int) string {
 		body = fmt.Sprintf("%*d │ ", numW, no) + strings.ReplaceAll(text, "\t", "  ")
 	}
 
-	return style.Width(colW).Render(truncateRunes(body, max(colW-2, 1)))
+	return style.Width(colW).Render(truncateCells(body, max(colW-2, 1)))
 }
 
 func numOrBlank(n int) string {
@@ -438,7 +468,7 @@ func renderReviewRows(rows []ReviewRow, width int) string {
 			if r.Risk != "" {
 				plain += "  !! " + r.Risk
 			}
-			line = style.Render(truncateRunes(plain, width))
+			line = style.Render(truncateCells(plain, width))
 		}
 		out = append(out, line)
 	}
