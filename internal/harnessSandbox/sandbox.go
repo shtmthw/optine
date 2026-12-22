@@ -144,7 +144,18 @@ func (sb *Sandbox) Exec(ctx context.Context, command string, timeout time.Durati
 	argv := sb.args(sb.Root, sb.Upper, sb.Work, exe, socket)
 	argv = append(argv, "--chdir", relayDir, relayBin, harnessProxy.RelayArg, relaySocket, harnessProxy.RelayAddr, sb.Root, "--", "bash", "-c", command)
 
-	return harnessPermissions.ExecContext(ctx, argv, sb.Root, sb.env(), timeout)
+	return launch(ctx, argv, sb.Root, sb.env(), timeout)
+}
+
+// launch runs a bwrap command line from args with the seccomp filter it names.
+func launch(ctx context.Context, argv []string, dir string, env []string, timeout time.Duration) (string, int) {
+	filter, err := seccompFile()
+	if err != nil {
+		return "not run: cannot set up the system call filter: " + err.Error(), -1
+	}
+	defer filter.Close()
+
+	return harnessPermissions.ExecContext(ctx, argv, dir, env, timeout, filter)
 }
 
 // Paths of the relay inside the sandbox.
@@ -171,18 +182,17 @@ var etcEntries = []string{
 // args is the bwrap command line up to the command itself. The overlay of
 // lower over upper is mounted at root, the workspace's real path, so
 // absolute paths work the same inside. exe and socket are bound in for the
-// relay when set. The caller adds --chdir.
+// relay when set. The caller adds --chdir and runs it with launch, which
+// passes the seccomp filter.
 //
 // Never bound: the optine config dir, B other than through the overlay, and
 // anything in home except the configured read-only paths. Home itself is an
 // empty tmpfs.
-//
-// TODO(hardening): add a seccomp filter blocking ptrace,
-// process_vm_readv/writev, io_uring and non-AF_UNIX sockets.
 func (sb *Sandbox) args(root, upper, work, exe, socket string) []string {
 	a := []string{sb.Bwrap,
 		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--unshare-cgroup-try",
 		"--disable-userns", "--die-with-parent", "--new-session",
+		"--seccomp", seccompFD,
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
 	}
 

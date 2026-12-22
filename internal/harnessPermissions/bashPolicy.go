@@ -285,8 +285,9 @@ func ExecBashContext(parentCtx context.Context, command, dir string, timeout tim
 // ExecContext runs argv the way ExecBashContext runs bash: in dir, with env
 // and no stdin, killed as a process group on timeout or when parent is
 // cancelled, with stdout and stderr capped together at MaxOutput. Secure Mode
-// passes the bwrap command line here, so both modes share one exec path.
-func ExecContext(parentCtx context.Context, argv []string, dir string, env []string, timeout time.Duration) (string, int) {
+// passes the bwrap command line here, so both modes share one exec path. The
+// command inherits files as descriptors 3 and up; the caller closes them.
+func ExecContext(parentCtx context.Context, argv []string, dir string, env []string, timeout time.Duration, files ...*os.File) (string, int) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
@@ -294,6 +295,7 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = nil
+	cmd.ExtraFiles = files
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 

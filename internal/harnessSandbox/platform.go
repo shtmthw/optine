@@ -29,6 +29,10 @@ func Check() (bwrap, version string, err error) {
 		return "", "", fmt.Errorf("secure mode is unavailable: it needs Linux (bubblewrap and overlayfs), this is %s", runtime.GOOS)
 	}
 
+	if err := checkSeccomp(); err != nil {
+		return "", "", err
+	}
+
 	bwrap = systemBwrap // prefer the distribution's bwrap
 	if fi, err := os.Stat(bwrap); err != nil || fi.Mode()&0o111 == 0 {
 		if bwrap, err = exec.LookPath("bwrap"); err != nil {
@@ -99,7 +103,7 @@ func probe(bwrap string) error {
 	}
 
 	argv := append(sb.args(lower, upper, work, "", ""), "--chdir", lower, "bash", "-c", "cat probe.txt >/dev/null && echo staged > probe.txt")
-	text, code := harnessPermissions.ExecContext(context.Background(), argv, lower, harnessPermissions.CleanEnv(), 20*time.Second)
+	text, code := launch(context.Background(), argv, lower, harnessPermissions.CleanEnv(), 20*time.Second)
 
 	staged, _ := os.ReadFile(filepath.Join(upper, "probe.txt"))
 	original, _ := os.ReadFile(filepath.Join(lower, "probe.txt"))

@@ -50,7 +50,13 @@ many entries are staged.
 6. **The bash classifier and its prompts work as in Casual Mode,** but they
    resolve paths through the sandbox's view, so a directory the agent
    created there exists for them too.
-7. **There is no fallback.** If the sandbox cannot be built, Secure Mode does
+7. **A seccomp filter refuses system calls a build does not need.** ptrace,
+   `process_vm_readv`, `process_vm_writev`, `pidfd_getfd` and io_uring are
+   blocked, and sockets are limited to unix, TCP/IP and the netlink lookups
+   name resolution uses. IP sockets have to stay, since tools reach the relay
+   on `127.0.0.1`; the network namespace keeps them inside. Debuggers (gdb,
+   strace, dlv) and 32-bit programs do not run in the sandbox.
+8. **There is no fallback.** If the sandbox cannot be built, Secure Mode does
    not start and says why. bash never runs unsandboxed in a Secure session.
 
 ## Reviewing and merging
@@ -137,8 +143,9 @@ that message started. See [rewinding](../harnessSession/README.md#rewinding).
 4. **Editing your files while a sandboxed command runs** is undefined
    overlay behaviour (it will not crash, but the command may see a mix).
    Edit between commands.
-5. **There is no seccomp filter yet.** Blocking ptrace, process_vm_readv,
-   io_uring and non-unix sockets is planned.
+5. **The seccomp filter is a short denylist,** not an allowlist. It closes the
+   calls named above; a kernel bug reachable through any other call is still
+   reachable from the sandbox.
 6. **Every run snapshots the staging dir,** which reads every staged file, so
    a very large staging dir (a fresh `node_modules`) makes that slower.
 
@@ -154,10 +161,12 @@ checks the requirements by actually launching a test sandbox:
    has an AppArmor profile that allows them.
 3. overlayfs inside a user namespace (Linux 5.11 or newer), on a config dir
    filesystem with `user.*` xattrs (ext4, btrfs, xfs, or tmpfs on 6.6+).
+4. An amd64 or arm64 machine, which the seccomp filter is written for.
 
 ## Testing
 
 The tests run real sandboxes and skip where bubblewrap cannot run, including
-escape tests and `TestRandomFlows`, which checks random sequences of merges,
+escape tests, a test that makes every filtered system call from inside, and
+`TestRandomFlows`, which checks random sequences of merges,
 reverts, redos, rewinds and discards against a model of the expected state.
 See [development](../README.md#development).

@@ -28,7 +28,7 @@ observability, testing, and context and token management.
 | --- | --- | --- |
 | The core loop of the harness | [The agent loop](../../internal/harnessCore/README.md) | Built |
 | The tools the harness uses | [Tools](../../internal/harnessTools/README.md) | Built: five built-in tools; MCP servers are not supported yet |
-| Strict security practices | [Approvals](../../internal/harnessPermissions/README.md), [Secure Mode](../../internal/harnessSandbox/README.md), [network proxy](../../internal/harnessProxy/README.md) | Built; seccomp is planned |
+| Strict security practices | [Approvals](../../internal/harnessPermissions/README.md), [Secure Mode](../../internal/harnessSandbox/README.md), [network proxy](../../internal/harnessProxy/README.md) | Built |
 | Resilience and graceful error handling | [Recovery](../../internal/harnessCore/README.md#recovery), [snapshots](../../internal/harnessSnapshotter/README.md) | Built |
 | Observe and log the whole pipeline | The [audit log](../../internal/harnessPermissions/README.md#the-audit-log) | Partly built: OpenTelemetry tracing is not implemented |
 | Testing | [Development](../../internal/README.md#development) | Partly built: unit, recovery, sandbox-escape and random-flow tests; golden-transcript tests are not written yet |

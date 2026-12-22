@@ -195,8 +195,8 @@ have the full board and a readable copy of every box.
 ## Status
 
 Alpha, built solo by Matthew Baroi. optine runs end to end on Ollama, vLLM
-and OpenRouter. Each part's README lists its known limits. Next up: a
-seccomp filter for Secure Mode, hosted OpenAI and Anthropic providers (their
+and OpenRouter. Each part's README lists its known limits. Next up:
+hosted OpenAI and Anthropic providers (their
 `/connect` keys are already stored), and multi-model orchestration with task delegation.
 
 ## License
