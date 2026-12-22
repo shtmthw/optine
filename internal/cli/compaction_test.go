@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -52,8 +53,8 @@ func addTurns(sess *harnessSession.Session, from, to int) {
 }
 
 // Each compaction sends one plain-text request with its own system prompt:
-// the first covers the oldest 80% of the turns, the second the turns after
-// the first's cutoff plus the first's summary, and they are numbered 1 and 2.
+// the first covers all but the newest fifth, by size, and the second the turns
+// after the first's cutoff plus the first's summary. They are numbered 1 and 2.
 func TestCompactSessionSummarizesAsPlainText(t *testing.T) {
 	calls := stubSummarize(t, "SUMMARY-ONE", "SUMMARY-TWO")
 
@@ -93,20 +94,20 @@ func TestCompactSessionSummarizesAsPlainText(t *testing.T) {
 	if !strings.Contains(prompt, "previous compaction, covering the conversation before the messages below:\n\nSUMMARY-ONE\n") {
 		t.Fatalf("second prompt does not start from the first summary:\n%s", prompt)
 	}
-	for _, want := range []string{"question-5", "question-8", "answer-8"} {
+	for _, want := range []string{"question-5", "question-9", "answer-9"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("second prompt is missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, unwanted := range []string{"question-4", "question-9"} {
+	for _, unwanted := range []string{"question-4", "question-10"} {
 		if strings.Contains(prompt, unwanted) {
-			t.Fatalf("second prompt has %q, outside turns 5-8:\n%s", unwanted, prompt)
+			t.Fatalf("second prompt has %q, outside turns 5-9:\n%s", unwanted, prompt)
 		}
 	}
 
 	want := []harnessSession.Compaction{
 		{Number: 1, Summary: "SUMMARY-ONE", ThroughTurn: 4},
-		{Number: 2, Summary: "SUMMARY-TWO", ThroughTurn: 8},
+		{Number: 2, Summary: "SUMMARY-TWO", ThroughTurn: 9},
 	}
 	if !slices.Equal(sess.Compactions, want) {
 		t.Fatalf("compactions = %+v, want %+v", sess.Compactions, want)
@@ -186,55 +187,66 @@ func mustCompact(t *testing.T, sess *harnessSession.Session, want int) {
 }
 
 func TestCompactionCutoff(t *testing.T) {
+	even := func(n int) []int { return slices.Repeat([]int{100}, n) }
+
 	for _, tc := range []struct {
-		name                string
-		total, latest, want int
+		name          string
+		total, latest int
+		turns         []int
+		window, want  int
 	}{
-		{"no messages", 0, 0, -1},
-		{"one message", 1, 0, 0},
-		{"first compaction of two messages", 2, 0, 1},
-		{"first compaction is the plain 80%", 10, 0, 8},
-		{"first compaction where the 80% stalls", 6, 0, 4},
-		{"mid-run after a compaction at five: the 80% of six is still 4", 6, 4, 5},
-		{"the 80% stalls at eleven too", 11, 8, 9},
-		{"before a message, after the last run's mid-run compaction", 7, 5, 6},
-		{"the 80% wins when it is further ahead", 20, 4, 16},
-		{"every message but the newest is compacted", 5, 4, 4},
-		{"a rewind left every message compacted", 5, 5, 4},
-		{"history shorter than the latest compaction", 3, 5, 2},
+		{"no messages", 0, 0, nil, 0, -1},
+		{"one message", 1, 0, even(1), 0, 0},
+		{"two messages", 2, 0, even(2), 0, 1},
+		{"even messages keep the newest fifth", 10, 0, even(10), 0, 8},
+		{"only uncompacted messages count towards the fifth", 20, 10, even(10), 0, 18},
+		{"a large recent run is not kept", 10, 0, []int{100, 100, 100, 100, 100, 100, 100, 100, 9000, 100}, 0, 9},
+		{"a large old run leaves room for the small ones after it", 5, 0, []int{9000, 100, 100, 100, 100}, 0, 1},
+		{"the newest message is kept however large", 5, 0, []int{100, 100, 100, 100, 9000}, 0, 4},
+		{"no more than a fifth of the window is kept", 100, 0, even(100), 2000, 96},
+		{"it moves one past the latest compaction", 6, 4, even(2), 0, 5},
+		{"every message but the newest is compacted", 5, 4, even(1), 0, 4},
+		{"a rewind left every message compacted", 5, 5, nil, 0, 4},
+		{"history shorter than the latest compaction", 3, 5, nil, 0, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := compactionCutoff(tc.total, tc.latest); got != tc.want {
-				t.Fatalf("compactionCutoff(%d, %d) = %d, want %d", tc.total, tc.latest, got, tc.want)
+			if got := compactionCutoff(tc.total, tc.latest, tc.turns, tc.window); got != tc.want {
+				t.Fatalf("cutoff = %d, want %d", got, tc.want)
 			}
 		})
 	}
 
-	for total := 0; total <= 300; total++ {
-		for latest := 0; latest <= total+2; latest++ {
-			got := compactionCutoff(total, latest)
-			plain := total * 80 / 100
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		total, window := 1+rng.IntN(60), 500+rng.IntN(5000)
+		latest := rng.IntN(total)
+		turns := make([]int, total-latest)
+		for i := range turns {
+			turns[i] = rng.IntN(1 << rng.IntN(13))
+		}
 
-			if got >= total && total > 0 {
-				t.Fatalf("compactionCutoff(%d, %d) = %d covers the newest message", total, latest, got)
+		got := compactionCutoff(total, latest, turns, window)
+		if got >= total {
+			t.Fatalf("total %d latest %d: cutoff %d covers the newest message", total, latest, got)
+		}
+		if latest < total-1 && got <= latest {
+			t.Fatalf("total %d latest %d: cutoff %d does not move", total, latest, got)
+		}
+
+		size, kept := 0, 0
+		for i, tokens := range turns {
+			size += tokens
+			if latest+i+1 > got {
+				kept += tokens
 			}
-			if latest < total-1 && got <= latest {
-				t.Fatalf("compactionCutoff(%d, %d) = %d does not move although messages %d-%d are uncompacted", total, latest, got, latest+1, total-1)
-			}
-			if latest >= total-1 && got > latest {
-				t.Fatalf("compactionCutoff(%d, %d) = %d moves with only the newest message left", total, latest, got)
-			}
-			if total > 0 && got < plain {
-				t.Fatalf("compactionCutoff(%d, %d) = %d covers less than the 80%% (%d)", total, latest, got, plain)
-			}
-			if latest == 0 && total > 0 && got != plain {
-				t.Fatalf("first compaction of %d messages covers %d, want the plain 80%% (%d)", total, got, plain)
-			}
+		}
+		if newestOnly := got == total-1; !newestOnly && (kept > window/5 || kept > size/5) {
+			t.Fatalf("total %d latest %d window %d turns %v: cutoff %d keeps %d of %d", total, latest, window, turns, got, kept, size)
 		}
 	}
 }
 
-func TestCompactSessionFirstCompactionIsThe80Percent(t *testing.T) {
+func TestCompactSessionFirstCompactionKeepsTheNewestFifth(t *testing.T) {
 	prompts := countingSummarize(t)
 
 	for n := 1; n <= 30; n++ {
@@ -255,15 +267,16 @@ func TestCompactSessionFirstCompactionIsThe80Percent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%d messages: %v", n, err)
 		}
-		if got := sess.Compactions[0].ThroughTurn; got != n*80/100 {
-			t.Fatalf("%d messages: compaction covers 1-%d, want 1-%d", n, got, n*80/100)
+		// The turns are about the same size, so it keeps a fifth of them, give or take one.
+		if got := sess.Compactions[0].ThroughTurn; got < n*80/100 || got > n*80/100+1 || got >= n {
+			t.Fatalf("%d messages: compaction covers 1-%d, want about 1-%d", n, got, n*80/100)
 		}
 	}
 }
 
-// Compacted through 4 before message 6, the 80% of six is still 4; the
-// mid-run compaction now covers message 5.
-func TestCompactSessionMovesPastAStalled80Percent(t *testing.T) {
+// Compacted through 4, the mid-run compaction in message 6 covers message 5
+// and nothing more.
+func TestCompactSessionMovesOnMidRun(t *testing.T) {
 	prompts := countingSummarize(t)
 
 	sess := &harnessSession.Session{SystemPrompt: "sys"}
@@ -534,7 +547,7 @@ func TestCompactSessionCutsALongSummaryBetweenRequests(t *testing.T) {
 		sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: strings.Repeat("a", 1500)})
 	}
 
-	mustCompact(t, sess, 24)
+	mustCompact(t, sess, 28) // a fifth of the window is about two messages
 
 	// The parts, then a shortening request whose reply is no shorter.
 	parts := len(*prompts) - 1
@@ -638,22 +651,23 @@ func TestCompactSessionCompactsAMessageBiggerThanTheWindow(t *testing.T) {
 
 	before := len(sess.Messages[2].Content)
 
-	mustCompact(t, sess, 4)
+	// The small messages after the huge one fit in the kept fifth.
+	mustCompact(t, sess, 1)
 
 	all := strings.Join(*prompts, "\n")
-	for _, want := range []string{"[user]\nquestion-1 ppp", "log-start-1", "log-end-1", "log-start-3", "log-end-3", "bytes cut here for the summary request", userLine(4)} {
+	for _, want := range []string{"[user]\nquestion-1 ppp", "log-start-1", "log-end-1", "log-start-3", "log-end-3", "bytes cut here for the summary request"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("summary requests are missing %q", want)
 		}
 	}
-	if strings.Contains(all, userLine(5)) {
-		t.Fatal("message 5, the newest, went into a summary request")
+	if strings.Contains(all, userLine(2)) {
+		t.Fatal("message 2, which is kept, went into a summary request")
 	}
 	if len(sess.Messages[2].Content) != before || sess.Messages[0].Content != "question-1 "+strings.Repeat("p", 60_000) {
 		t.Fatal("compaction changed the saved history")
 	}
-	if msgs := sess.ModelMessages(); len(msgs) == 0 || msgs[0].Content != "question-5" {
-		t.Fatalf("model messages do not start at message 5: %+v", msgs)
+	if msgs := sess.ModelMessages(); len(msgs) == 0 || msgs[0].Content != "question-2" {
+		t.Fatalf("model messages do not start at message 2: %+v", msgs)
 	}
 }
 
@@ -711,18 +725,18 @@ func TestCompactSessionSplitsALongHistoryAcrossRequests(t *testing.T) {
 		finishTurn(sess, n)
 	}
 
-	// The 80% of 60 messages is 48.
-	mustCompact(t, sess, 48)
+	// A fifth of the window is about two messages.
+	mustCompact(t, sess, 58)
 
 	if len(*prompts) < 5 {
-		t.Fatalf("summary requests = %d, want the 43 messages split across several", len(*prompts))
+		t.Fatalf("summary requests = %d, want the 54 messages split across several", len(*prompts))
 	}
 
 	budget, _ := compactionBudgetFor(window)
 	lengthLine := fmt.Sprintf(summaryLengthLine, budget.words)
 
 	last := 0
-	for n := 5; n <= 48; n++ {
+	for n := 5; n <= 58; n++ {
 		in := -1
 		for i, prompt := range *prompts {
 			if strings.Contains(prompt, userLine(n)) {
@@ -752,9 +766,9 @@ func TestCompactSessionSplitsALongHistoryAcrossRequests(t *testing.T) {
 		if !strings.HasSuffix(prompt, lengthLine) {
 			t.Fatalf("request %d does not end with the length line", i+1)
 		}
-		for _, outside := range []int{4, 49} {
+		for _, outside := range []int{4, 59} {
 			if strings.Contains(prompt, userLine(outside)) {
-				t.Fatalf("request %d has message %d, outside 5-48", i+1, outside)
+				t.Fatalf("request %d has message %d, outside 5-58", i+1, outside)
 			}
 		}
 	}
@@ -762,6 +776,27 @@ func TestCompactSessionSplitsALongHistoryAcrossRequests(t *testing.T) {
 	latest, _ := sess.LatestCompaction()
 	if want := fmt.Sprint("SUMMARY-", len(*prompts)); latest.Summary != want || latest.Number != 2 {
 		t.Fatalf("compaction = #%d %q, want #2 with the last request's summary %q", latest.Number, latest.Summary, want)
+	}
+}
+
+// One large recent run used to be kept because it was among the newest 20% of
+// the messages, so the window stayed nearly full after the first compaction.
+func TestCompactSessionOneLargeRecentRunTakesOneCompaction(t *testing.T) {
+	const window = harnessSession.DefaultContextLimit
+	countingSummarize(t)
+
+	sess := &harnessSession.Session{SystemPrompt: "sys", ContextLimit: window}
+	addTurns(sess, 1, 17)
+	sess.AppendUser("question-18")
+	sess.Messages = append(sess.Messages, harnessSession.Message{Role: "assistant", Content: strings.Repeat("x", 4*window*8/10)})
+	addTurns(sess, 19, 20)
+
+	if full, _ := sess.NearlyFull(); !full {
+		t.Fatal("the session should start nearly full")
+	}
+	mustCompact(t, sess, 18)
+	if full, _ := sess.NearlyFull(); full {
+		t.Fatalf("still nearly full after one compaction: %d of %d tokens", sess.EstimatePromptTokens(), window)
 	}
 }
 
@@ -774,10 +809,10 @@ func TestCompactSessionCutsAnOversizedPreviousSummary(t *testing.T) {
 	sess.AddCompaction("summary-start "+strings.Repeat("s", 50_000)+" summary-end", 4)
 	addTurns(sess, 6, 10)
 
-	mustCompact(t, sess, 8)
+	mustCompact(t, sess, 9)
 
 	first := (*prompts)[0]
-	for _, want := range []string{previousSummaryHeading + "summary-start", "summary-end", "bytes cut here for the summary request", userLine(5), userLine(8)} {
+	for _, want := range []string{previousSummaryHeading + "summary-start", "summary-end", "bytes cut here for the summary request", userLine(5), userLine(9)} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("first request is missing %q", want)
 		}

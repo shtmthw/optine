@@ -58,9 +58,14 @@ palette, `/help` and the launcher never disagree.
 ## Compaction
 
 A long session eventually fills the model's context window. Compaction
-summarizes the oldest 80% of your messages, and the model is sent that
-summary instead of them. The conversation on screen and the saved history
-keep everything.
+summarizes the older part of the conversation, and the model is sent that
+summary instead of it. The conversation on screen and the saved history keep
+everything.
+
+The cut goes by size, not by number of messages. Your newest message is
+always kept word for word. Older ones are kept too, newest first, until
+everything kept reaches a fifth of the uncompacted conversation or a fifth
+of the window. A large recent run is therefore summarized at once.
 
 It runs:
 
@@ -87,8 +92,6 @@ right after a compaction.
 
 ### Known limits
 
-1. Compaction keeps the newest 20% of your messages whatever their size, so
-   one large recent run can take several compactions to fit.
-2. The model's own tool calls are never cleared to save context.
-3. Compaction and context fitting are covered by tests against stand-in
+1. The model's own tool calls are never cleared to save context.
+2. Compaction and context fitting are covered by tests against stand-in
    providers but have not yet been tried much on real models.

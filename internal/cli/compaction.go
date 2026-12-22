@@ -48,7 +48,7 @@ var ErrNothingToCompact = errors.New("nothing new to compact")
 
 func CompactSession(sess *harnessSession.Session, provider, model string, ctx context.Context) error {
 	latest, compacted := sess.LatestCompaction()
-	throughTurn := compactionCutoff(sess.TotalUserMessages, latest.ThroughTurn)
+	throughTurn := compactionCutoff(sess.TotalUserMessages, latest.ThroughTurn, sess.TurnTokens(), sess.ContextLimit)
 	if throughTurn <= 0 {
 		return fmt.Errorf("%w: a session needs at least two messages", ErrNothingToCompact)
 	}
@@ -92,12 +92,37 @@ func CompactSession(sess *harnessSession.Session, provider, model string, ctx co
 	return nil
 }
 
-// compactionCutoff is the last message a new compaction covers: the oldest
-// 80%, but always one past the latest compaction and never the newest
-// message. The 80% alone moves only four times in five messages, which left
-// compactions refused while older messages were still uncompacted.
-func compactionCutoff(total, latestThrough int) int {
-	return min(max(total*80/100, latestThrough+1), total-1)
+// keepShare is the part of the uncompacted conversation, and at most of the
+// window, that a compaction keeps word for word: one fifth.
+const keepShare = 5
+
+// compactionCutoff is the last message a new compaction covers. turnTokens
+// holds the size of each message after latestThrough with its run, oldest
+// first. The newest message is always kept, then older ones while everything
+// kept stays under a fifth of the uncompacted conversation and a fifth of the
+// window. The cut goes by size, not by count, so one large run is compacted
+// at once instead of being kept because it is recent. It always moves at least
+// one past the latest compaction, and never covers the newest message.
+func compactionCutoff(total, latestThrough int, turnTokens []int, contextLimit int) int {
+	size := 0
+	for _, tokens := range turnTokens {
+		size += tokens
+	}
+	budget := size / keepShare
+	if contextLimit > 0 {
+		budget = min(budget, contextLimit/keepShare)
+	}
+
+	keep, kept := 0, 0
+	for i := len(turnTokens) - 1; i >= 0; i-- {
+		kept += turnTokens[i]
+		if keep > 0 && kept > budget {
+			break
+		}
+		keep++
+	}
+
+	return min(max(total-keep, latestThrough+1), total-1)
 }
 
 const (

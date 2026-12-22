@@ -141,16 +141,43 @@ const charsPerToken = 4
 func (s *Session) promptChars() int {
 	n := len(s.ModelSystemPrompt())
 	for _, msg := range s.ModelMessages() {
-		n += len(msg.Text())
-		for _, call := range msg.ToolCalls {
-			n += len(call.Name)
-			if arguments, err := json.Marshal(call.Arguments); err == nil {
-				n += len(arguments)
-			}
+		n += messageChars(msg)
+	}
+
+	return n
+}
+
+// messageChars is the size of one message as the model is sent it.
+func messageChars(msg Message) int {
+	n := len(msg.Text())
+	for _, call := range msg.ToolCalls {
+		n += len(call.Name)
+		if arguments, err := json.Marshal(call.Arguments); err == nil {
+			n += len(arguments)
 		}
 	}
 
 	return n
+}
+
+// TurnTokens estimates the size of each user turn the latest compaction does
+// not cover, oldest first: the message and everything its run added. It uses
+// the same measured ratio as EstimatePromptTokens.
+func (s *Session) TurnTokens() []int {
+	var turns []int
+	for _, msg := range s.ModelMessages() {
+		if isUserTurn(msg) {
+			turns = append(turns, 0)
+		}
+		if len(turns) > 0 {
+			turns[len(turns)-1] += messageChars(msg)
+		}
+	}
+	for i, chars := range turns {
+		turns[i] = estimatePromptTokens(chars, s.LastPromptTokens, s.lastPromptChars)
+	}
+
+	return turns
 }
 
 // NearlyFull reports whether the next request would take three quarters of

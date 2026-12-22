@@ -196,9 +196,8 @@ have the full board and a readable copy of every box.
 
 Alpha, built solo by Matthew Baroi. optine runs end to end on Ollama, vLLM
 and OpenRouter. Each part's README lists its known limits. Next up: a
-seccomp filter for Secure Mode, a compaction cutoff based on size, hosted
-OpenAI and Anthropic providers (their `/connect` keys are already stored),
-and multi-model orchestration with task delegation.
+seccomp filter for Secure Mode, hosted OpenAI and Anthropic providers (their
+`/connect` keys are already stored), and multi-model orchestration with task delegation.
 
 ## License
 
