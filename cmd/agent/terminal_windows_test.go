@@ -8,9 +8,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// startInTerminal starts bin in dir in a new pseudo console of the given
-// size. os/exec cannot attach a process to one, so this calls CreateProcess.
-func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, error) {
+// startInTerminal starts bin in dir in a new pseudo console. os/exec cannot
+// attach a process to one, so this calls CreateProcess.
+func startInTerminal(bin, dir string, env []string) (*terminal, error) {
 	inRead, inWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -21,8 +21,7 @@ func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, 
 	}
 
 	var console windows.Handle
-	size := windows.Coord{X: int16(cols), Y: int16(rows)}
-	if err := windows.CreatePseudoConsole(size, windows.Handle(inRead.Fd()), windows.Handle(outWrite.Fd()), 0, &console); err != nil {
+	if err := windows.CreatePseudoConsole(windows.Coord{X: cols, Y: rows}, windows.Handle(inRead.Fd()), windows.Handle(outWrite.Fd()), 0, &console); err != nil {
 		return nil, err
 	}
 	// The console has its own copies.
@@ -76,6 +75,9 @@ func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, 
 	return &terminal{
 		in:  inWrite,
 		out: outRead,
+		resize: func(cols, rows int) error {
+			return windows.ResizePseudoConsole(console, windows.Coord{X: int16(cols), Y: int16(rows)})
+		},
 		wait: func() (int, error) {
 			if _, err := windows.WaitForSingleObject(proc.Process, windows.INFINITE); err != nil {
 				return 0, err

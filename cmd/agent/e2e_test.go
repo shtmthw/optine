@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,11 +31,14 @@ const e2eModel = "standin:latest"
 
 // terminal is a running program and the terminal it draws in.
 type terminal struct {
-	in   io.Writer
-	out  io.Reader
-	wait func() (exitCode int, err error)
-	kill func()
+	in     io.Writer
+	out    io.Reader
+	resize func(cols, rows int) error
+	wait   func() (exitCode int, err error)
+	kill   func()
 }
+
+const cols, rows = 160, 50
 
 // step is one tool call the stand-in model makes. result must match what
 // optine sends back for it.
@@ -246,7 +250,7 @@ func start(t *testing.T, bin, dir, home string) *screen {
 		"APPDATA="+filepath.Join(home, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"),
 		"TERM=xterm-256color")
 
-	term, err := startInTerminal(bin, dir, env, 160, 50)
+	term, err := startInTerminal(bin, dir, env)
 	if err != nil {
 		t.Fatalf("starting optine in a terminal: %v", err)
 	}
@@ -260,6 +264,11 @@ func start(t *testing.T, bin, dir, home string) *screen {
 			s.mu.Lock()
 			s.raw.Write(buf[:n])
 			s.mu.Unlock()
+			// Programs ask a terminal where its cursor is, to see if it
+			// answers questions at all. Every real one does.
+			if bytes.Contains(buf[:n], []byte("\x1b[6n")) {
+				_, _ = io.WriteString(term.in, "\x1b[1;1R")
+			}
 			if err != nil {
 				return
 			}
@@ -291,10 +300,22 @@ func (s *screen) text() string {
 
 // expect waits until want, a regexp without white space, is printed after
 // what the last expect matched.
+//
+// A terminal is only sent what changed. When one question follows another
+// within a frame, their buttons are the same and are not printed again, so
+// every second the window is resized a little: that prints all of it.
 func (s *screen) expect(want string) {
 	s.t.Helper()
 	re := regexp.MustCompile(want)
-	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	start := time.Now()
+	deadline, resizes := start.Add(90*time.Second), 0
+	for ; ; time.Sleep(50 * time.Millisecond) {
+		if time.Since(start) > time.Duration(resizes+1)*time.Second {
+			resizes++
+			if err := s.term.resize(cols-resizes%2, rows); err != nil {
+				s.t.Fatalf("resizing the terminal: %v", err)
+			}
+		}
 		text := s.text()
 		if at := re.FindStringIndex(text[min(s.seen, len(text)):]); at != nil {
 			s.seen += at[1]
@@ -362,10 +383,6 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// No model answers at once. Without a pause two questions can follow
-		// each other within one frame, and a terminal is only sent what
-		// changed: the same buttons are not printed again.
-		time.Sleep(300 * time.Millisecond)
 		reply(map[string]any{"message": s.next(req.Messages), "done": true})
 	default:
 		http.NotFound(w, r)

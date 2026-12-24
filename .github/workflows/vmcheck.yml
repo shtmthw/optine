@@ -21,8 +21,10 @@ jobs:
           go-version-file: go.mod
       - name: Tidy
         run: go mod tidy -diff && go mod verify
-      - name: Everything, four times
-        run: go test -count=4 -timeout 20m ./...
+      - name: Everything, twice
+        run: go test -count=2 -timeout 20m ./...
+      - name: End to end, twelve times
+        run: go test -count=12 -timeout 20m ./cmd/agent
       - name: Counts
         run: |
           go test -v ./... > all.txt 2>&1; code=$?

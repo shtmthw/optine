@@ -11,8 +11,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// startInTerminal starts bin in dir on a new pty of the given size.
-func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, error) {
+// startInTerminal starts bin in dir on a new pty.
+func startInTerminal(bin, dir string, env []string) (*terminal, error) {
 	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
@@ -26,8 +26,11 @@ func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, 
 		return nil, err
 	}
 	defer tty.Close()
-	// On this end: macOS has no size to set until it is open.
-	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)}); err != nil {
+	// Only now: on macOS the pty has no size to set until this end is open.
+	resize := func(cols, rows int) error {
+		return unix.IoctlSetWinsize(int(pty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)})
+	}
+	if err := resize(cols, rows); err != nil {
 		return nil, err
 	}
 
@@ -40,8 +43,9 @@ func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, 
 	}
 
 	return &terminal{
-		in:  pty,
-		out: pty,
+		in:     pty,
+		out:    pty,
+		resize: resize,
 		wait: func() (int, error) {
 			err := cmd.Wait()
 			var exit *exec.ExitError
