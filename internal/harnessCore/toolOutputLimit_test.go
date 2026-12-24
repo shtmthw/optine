@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -119,7 +120,7 @@ func TestLimitToolResultsSavesALargeBashOutput(t *testing.T) {
 
 	for p, want := range map[string]os.FileMode{path: 0o600, wantDir: 0o700} {
 		info, err := os.Stat(p)
-		if err != nil || info.Mode().Perm() != want {
+		if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != want) { // Windows has no mode bits
 			t.Fatalf("%s: mode %v err %v, want %v", p, info.Mode().Perm(), err, want)
 		}
 	}

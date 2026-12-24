@@ -4,6 +4,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // AuthPath is the resolved auth.json path. Empty means the config dir never
@@ -17,7 +19,7 @@ func resolvedOptineConfigDir() (string, bool) {
 		return "", false
 	}
 	dir := filepath.Join(base, "optine")
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
+	if real, err := platform.EvalSymlinks(dir); err == nil {
 		return real, true
 	}
 	// Not created yet, or unresolvable: use the lexical path.
@@ -54,7 +56,7 @@ func init() {
 	}
 
 	approvedDirs[dir] = true
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
+	if real, err := platform.EvalSymlinks(dir); err == nil {
 		approvedDirs[real] = true
 	}
 
@@ -95,10 +97,10 @@ func IsProtected(p string) bool {
 		if dir == "" {
 			continue
 		}
-		if InsideRoot(dir, p) {
+		if insideRootFold(dir, p) {
 			return true
 		}
-		if real, err := filepath.EvalSymlinks(dir); err == nil && InsideRoot(real, p) {
+		if real, err := platform.EvalSymlinks(dir); err == nil && insideRootFold(real, p) {
 			return true
 		}
 	}

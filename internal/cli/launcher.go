@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/muesli/termenv"
 	"github.com/shtmthw/optine/internal/slashCommands"
 	"github.com/shtmthw/optine/internal/tui"
 )
@@ -23,6 +24,14 @@ var errCancelled = errors.New("cancelled")
 // anywhere exits.
 func Start(reader *bufio.Reader) {
 	log.SetFlags(0)
+
+	// Older Windows consoles print colors and cursor moves as text unless
+	// asked not to. On other systems this does nothing.
+	for _, f := range []*os.File{os.Stdout, os.Stderr} {
+		if restore, err := termenv.EnableVirtualTerminalProcessing(termenv.NewOutput(f)); err == nil {
+			defer func() { _ = restore() }()
+		}
+	}
 
 	commands := slashCommands.For(slashCommands.Launcher)
 	fmt.Print(tui.Banner(terminalWidth(), commands))

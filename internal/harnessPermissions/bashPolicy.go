@@ -10,8 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 const (
@@ -87,7 +88,7 @@ func NewBashSession(rootArg, auditPath string) (*BashSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	if InsideRoot(root, home) {
+	if insideRootFold(root, home) {
 		return nil, fmt.Errorf("workspace root %q contains your home dir, pick a project directory", root)
 	}
 	return &BashSession{Root: root, AuditPath: auditPath}, nil
@@ -168,10 +169,25 @@ func InsideRoot(root, p string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// insideRootFold is InsideRoot for checks that refuse: where the filesystem
+// ignores case, so does it. Checks that allow stay exact.
+func insideRootFold(root, p string) bool {
+	sep := string(filepath.Separator)
+	fold := func(p string) string {
+		elems := strings.Split(p, sep)
+		for i := range elems {
+			elems[i] = platform.FoldName(elems[i])
+		}
+		return strings.Join(elems, sep)
+	}
+
+	return InsideRoot(fold(root), fold(p))
+}
+
 // IsSensitive reports whether p is on the sensitive-path deny list. This is a
 // small static check; a command that opens the path itself can evade it.
 func IsSensitive(p string) bool {
-	for _, elem := range strings.Split(p, string(filepath.Separator)) {
+	for _, elem := range strings.Split(filepath.ToSlash(p), "/") {
 		if sensitiveName(elem) {
 			return true
 		}
@@ -185,18 +201,20 @@ func IsSensitive(p string) bool {
 }
 
 func sensitiveName(elem string) bool {
-	switch elem {
-	case ".ssh", ".gnupg", ".password-store":
-		return true
+	elem = platform.FoldName(elem)
+	for _, dir := range []string{".ssh", ".gnupg", ".password-store"} {
+		if elem == platform.FoldName(dir) {
+			return true
+		}
 	}
-	return strings.HasPrefix(elem, ".env")
+	return strings.HasPrefix(elem, platform.FoldName(".env"))
 }
 
 // mentionsSensitive reports whether a sensitive name sits at the end of s, as
 // a flag value does in --from-file=.env or -f.env.
 func mentionsSensitive(s string) bool {
 	for i := range len(s) {
-		if sensitiveName(s[i:]) {
+		if s[i] == '.' && sensitiveName(s[i:]) {
 			return true
 		}
 	}
@@ -279,11 +297,21 @@ func ExecBash(command, dir string, timeout time.Duration) (string, int) {
 // ExecBashContext is ExecBash bound to parent: cancelling parent (a user
 // interrupt) kills the whole process group, the same way the timeout does.
 func ExecBashContext(parentCtx context.Context, command, dir string, timeout time.Duration) (string, int) {
-	return ExecContext(parentCtx, []string{"bash", "-c", command}, dir, CleanEnv(), timeout)
+	return ExecBashEnv(parentCtx, command, dir, CleanEnv(), timeout)
+}
+
+// ExecBashEnv is ExecBashContext with env as bash's environment.
+func ExecBashEnv(parentCtx context.Context, command, dir string, env []string, timeout time.Duration) (string, int) {
+	argv, bashEnv, err := platform.BashCommand(command)
+	if err != nil {
+		return "failed to start: " + err.Error(), -1
+	}
+
+	return ExecContext(parentCtx, argv, dir, append(env, bashEnv...), timeout)
 }
 
 // ExecContext runs argv the way ExecBashContext runs bash: in dir, with env
-// and no stdin, killed as a process group on timeout or when parent is
+// and no stdin, killed with everything it started on timeout or when parent is
 // cancelled, with stdout and stderr capped together at MaxOutput. Secure Mode
 // passes the bwrap command line here, so both modes share one exec path. The
 // command inherits files as descriptors 3 and up; the caller closes them.
@@ -296,8 +324,6 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 	cmd.Env = env
 	cmd.Stdin = nil
 	cmd.ExtraFiles = files
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 
 	// one pipe for stdout+stderr so we can stop reading at the cap
 	pr, pw, err := os.Pipe()
@@ -306,11 +332,12 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 	}
 	defer pr.Close()
 	cmd.Stdout, cmd.Stderr = pw, pw
-	if err := cmd.Start(); err != nil {
-		pw.Close()
+	kill, release, err := platform.StartTree(cmd)
+	pw.Close()
+	if err != nil {
 		return "failed to start: " + err.Error(), -1
 	}
-	pw.Close()
+	defer release()
 
 	// In Casual Mode a background process that escapes the process group can
 	// keep this pipe open past the timeout. In Secure Mode bwrap runs with its
@@ -320,7 +347,7 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 	truncated := len(buf) > MaxOutput
 	if truncated {
 		buf = buf[:MaxOutput]
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = kill()
 	}
 	waitErr := cmd.Wait()
 
@@ -349,6 +376,7 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 
 // CleanEnv passes only the variables a normal command needs, keeping API keys
 // and tokens out of the model's commands. HOME stays real so ~ expands normally.
+// Windows programs need more of the system's own variables, see SystemEnv.
 func CleanEnv() []string {
 	var env []string
 	for _, k := range []string{"PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM", "TMPDIR"} {
@@ -356,5 +384,5 @@ func CleanEnv() []string {
 			env = append(env, k+"="+v)
 		}
 	}
-	return env
+	return append(env, platform.SystemEnv()...)
 }

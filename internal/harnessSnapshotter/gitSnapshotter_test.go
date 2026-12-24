@@ -1,6 +1,7 @@
 package harnessSnapshotter
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,47 @@ func TestGitEnvScrubsInheritedOverrides(t *testing.T) {
 	for _, want := range []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
+// More changed files than fit on one Windows command line (32K characters),
+// some of them at paths over its old 260 character limit.
+func TestGitRevertManyFiles(t *testing.T) {
+	skipWithoutGit(t)
+
+	work, store := t.TempDir(), t.TempDir()
+	long := strings.Repeat("n", 100)
+	var paths []string
+	for i := range 3*checkoutBatch + 50 {
+		paths = append(paths, filepath.Join(work, fmt.Sprintf("%03d-%s.txt", i, long)))
+	}
+	deep := filepath.Join(work, long, long, long)
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	paths = append(paths, filepath.Join(deep, "deep.txt"))
+
+	for _, p := range paths {
+		writeFile(t, p, "one\r\n")
+	}
+	if err := GitTrack(work, store, "before"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		writeFile(t, p, "two\n")
+	}
+	if err := GitTrack(work, store, "after"); err != nil {
+		t.Fatal(err)
+	}
+
+	touched, err := GitRevert(work, store, "before", "after")
+	if err != nil || len(touched) != len(paths) {
+		t.Fatalf("reverted %d of %d files: %v", len(touched), len(paths), err)
+	}
+	for _, p := range paths {
+		if got := readFile(t, p); got != "one\r\n" {
+			t.Fatalf("%s = %q, want the exact bytes from before", filepath.Base(p), got)
 		}
 	}
 }

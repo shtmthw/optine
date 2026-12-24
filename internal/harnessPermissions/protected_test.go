@@ -34,9 +34,9 @@ func TestOptineStateIsProtected(t *testing.T) {
 	yes := func() *bufio.Reader { return bufio.NewReader(strings.NewReader("a\na\na\n")) }
 
 	for _, cmd := range []string{
-		"echo x > " + list,
-		"rm " + staged,
-		"cp /etc/hostname " + filepath.Join(cfg, SandboxConfigName),
+		"echo x > " + filepath.ToSlash(list),
+		"rm " + filepath.ToSlash(staged),
+		"cp /etc/hostname " + filepath.ToSlash(filepath.Join(cfg, SandboxConfigName)),
 	} {
 		actions, err := ClassifyCommand(cmd, cfg)
 		if err != nil {
@@ -46,7 +46,7 @@ func TestOptineStateIsProtected(t *testing.T) {
 			t.Fatalf("%q must be denied, got %v", cmd, d)
 		}
 	}
-	if actions, _ := ClassifyCommand("cat "+list, cfg); func() Decision { d, _ := BashPolicy(actions, cfg, nil); return d }() == Deny {
+	if actions, _ := ClassifyCommand("cat "+filepath.ToSlash(list), cfg); func() Decision { d, _ := BashPolicy(actions, cfg, nil); return d }() == Deny {
 		t.Fatal("reading the allowlist is not a write and must not be denied")
 	}
 

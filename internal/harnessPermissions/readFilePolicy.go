@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 var ErrReadDenied = errors.New("read request has been denied by the user")
@@ -47,6 +49,9 @@ func ReadFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader) (
 		return "", err
 	}
 
+	if path, err = platform.ToolPath(path); err != nil {
+		return "", fmt.Errorf("read_file: %w", err)
+	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("resolving path %q: %w", path, err)

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 var ErrWriteDenied = errors.New("write request has been denied by the user")
@@ -54,6 +56,10 @@ func WriteFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader) 
 	modelPath, content, err := writeArgs(arguments)
 	if err != nil {
 		return "", "", err
+	}
+
+	if modelPath, err = platform.ToolPath(modelPath); err != nil {
+		return "", "", fmt.Errorf("write_file: %w", err)
 	}
 
 	// Lstat so a symlink target is detected instead of followed.
@@ -149,12 +155,14 @@ func WriteFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader) 
 	}
 }
 
-// denySymlinkParents rejects a symlink anywhere on an existing parent path.
+// denySymlinkParents rejects a symlink anywhere on an existing parent path,
+// except the ones the system itself is made of (macOS's /tmp). Those are
+// resolved like any path, and approval is asked for where they lead.
 func denySymlinkParents(fsys FS, dir string) error {
 	cur := dir
 	for {
 		if info, err := fsys.Lstat(cur); err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
+			if platform.IsLink(cur, info) && !platform.SystemLink(cur) {
 				return fmt.Errorf("write_file: parent %q is a symlink, writing through symlinks is not allowed", cur)
 			}
 		} else if !os.IsNotExist(err) {

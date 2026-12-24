@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // MaxWritePreview caps the content excerpt in the result.
@@ -64,7 +65,7 @@ func WriteFileAs(realPath, shownAs, content string) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("write_file %q: closing temp: %w", shownAs, err)
 	}
-	if err := os.Rename(tmpName, realPath); err != nil {
+	if err := platform.Rename(tmpName, realPath); err != nil {
 		return "", fmt.Errorf("write_file %q: creating file: %w", shownAs, err)
 	}
 

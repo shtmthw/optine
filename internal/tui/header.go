@@ -240,7 +240,7 @@ func tildePath(p string) string {
 	}
 
 	if rest, ok := strings.CutPrefix(p, userHome+string(filepath.Separator)); ok {
-		return "~/" + rest
+		return "~" + string(filepath.Separator) + rest
 	}
 
 	return p

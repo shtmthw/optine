@@ -7,7 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // MaxFileToolBytes caps model-provided edit and write text before it enters
@@ -135,6 +136,10 @@ func EditFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader, i
 		return "", "", "", argumentErr
 	}
 
+	if modelPath, err = platform.ToolPath(modelPath); err != nil {
+		return "", "", "", fmt.Errorf("edit_file: %w", err)
+	}
+
 	// Lstat before resolving so a symlink is seen as a symlink.
 	linkRemember := false
 	wasSymlink := false
@@ -184,9 +189,9 @@ func EditFilePolicyIn(fsys FS, arguments map[string]any, reader *bufio.Reader, i
 	// Hardlinks can share data outside the workspace, so ask explicitly.
 	// Following a symlink was already approved above.
 	if !wasSymlink {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 1 {
+		if links, ok := platform.LinkCount(realPath, fi); ok && links > 1 {
 			answer, err := editAsk(reader, realPath, oldString, newString,
-				fmt.Sprintf("Wants to edit %q, which shares its data with %d paths (hardlink). Editing changes them all. Allow it anyway?", realPath, st.Nlink), IsSensitive(realPath))
+				fmt.Sprintf("Wants to edit %q, which shares its data with %d paths (hardlink). Editing changes them all. Allow it anyway?", realPath, links), IsSensitive(realPath))
 			if err != nil {
 				return "", "", "", err
 			}

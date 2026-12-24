@@ -11,6 +11,7 @@ import (
 
 	"github.com/shtmthw/optine/internal/dataTypes"
 	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // saveConnection adds or updates a provider API key in auth.json.
@@ -83,7 +84,7 @@ func saveConnection(connection, apiKey string) error {
 		return err
 	}
 
-	if err := os.Rename(tmpPath, authPath); err != nil {
+	if err := platform.Rename(tmpPath, authPath); err != nil {
 		return err
 	}
 

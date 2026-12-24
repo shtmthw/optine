@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -211,6 +212,9 @@ func TestCheckFailsClosed(t *testing.T) {
 		"launch fails": {fake(`case "$1" in --version) echo bubblewrap 9.9;; --help) echo --overlay-src;; *) echo "no userns" >&2; exit 1;; esac`), "failed to start"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if runtime.GOOS != "linux" { // whatever is installed
+				tc.want = "it needs Linux"
+			}
 			systemBwrap = tc.bwrap
 			t.Setenv("PATH", t.TempDir())
 

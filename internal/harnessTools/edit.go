@@ -5,14 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // MaxEditPreview caps each old/new excerpt in the result.
 const MaxEditPreview = 2000
 
-// editLockTimeout and editLockPoll bound the wait for another editor's flock.
+// editLockTimeout and editLockPoll bound the wait for another editor's lock.
 const (
 	editLockTimeout = 5 * time.Second
 	editLockPoll    = 50 * time.Millisecond
@@ -21,6 +22,26 @@ const (
 // appendContent appends byte-for-byte, with no newline insertion.
 func appendContent(fileData, additionString string) string {
 	return fileData + additionString
+}
+
+// matchLineEndings gives an edit the line endings of the file it changes. The
+// model writes \n even when read_file showed it \r\n, so without this an edit
+// over several lines never matches such a file, and one that adds lines leaves
+// it with mixed endings. Files that are mixed already are edited as asked.
+func matchLineEndings(content, oldString, newString string) (string, string) {
+	lines := strings.Count(content, "\n")
+	if lines == 0 || strings.Count(content, "\r\n") != lines {
+		return oldString, newString
+	}
+
+	crlf := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+	}
+	if o, n := crlf(oldString), crlf(newString); o != n {
+		return o, n
+	}
+
+	return oldString, newString
 }
 
 // writeAtomicReplace writes updated through a temp file, Sync, Chmod and Rename.
@@ -47,7 +68,7 @@ func writeAtomicReplace(dir, realPath, shownAs, updated string, mode os.FileMode
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("edit_file %q: closing temp: %w", shownAs, err)
 	}
-	if err := os.Rename(tmpName, realPath); err != nil {
+	if err := platform.Rename(tmpName, realPath); err != nil {
 		return fmt.Errorf("edit_file %q: replacing file: %w", shownAs, err)
 	}
 	return nil
@@ -58,7 +79,7 @@ func writeAtomicReplace(dir, realPath, shownAs, updated string, mode os.FileMode
 // written; the model's description is never used as fact.
 func EditFile(realPath, oldString, newString string, doAppend bool) (string, error) {
 	// Lock a sidecar file, not realPath: the atomic rename would leave a lock
-	// on the old inode. All read-modify-write work runs under LOCK_EX.
+	// on the old inode. All read-modify-write work runs under it.
 	lockPath := filepath.Join(filepath.Dir(realPath), "."+filepath.Base(realPath)+".lock")
 
 	return EditFileAs(realPath, realPath, lockPath, oldString, newString, doAppend)
@@ -77,10 +98,10 @@ func EditFileAs(realPath, shownAs, lockPath, oldString, newString string, doAppe
 	}
 	acquired := false
 	deadline := time.Now().Add(editLockTimeout)
-	var flockErr error
+	var lockErr error
 	for {
-		flockErr = syscall.Flock(int(lockedfile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if flockErr == nil {
+		lockErr = platform.TryLock(lockedfile)
+		if lockErr == nil {
 			acquired = true
 			break
 		}
@@ -91,13 +112,13 @@ func EditFileAs(realPath, shownAs, lockPath, oldString, newString string, doAppe
 	}
 	if !acquired {
 		_ = lockedfile.Close()
-		if flockErr != nil {
-			return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry: %v", shownAs, flockErr)
+		if lockErr != nil {
+			return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry: %v", shownAs, lockErr)
 		}
 		return "", fmt.Errorf("edit_file %q: locked by another edit, re-read and retry", shownAs)
 	}
 	defer func() {
-		_ = syscall.Flock(int(lockedfile.Fd()), syscall.LOCK_UN)
+		_ = platform.Unlock(lockedfile)
 		_ = lockedfile.Close()
 	}()
 
@@ -107,6 +128,9 @@ func EditFileAs(realPath, shownAs, lockPath, oldString, newString string, doAppe
 	}
 
 	content := string(data)
+	if platform.BackslashPaths { // Windows: git checks text files out with CRLF
+		oldString, newString = matchLineEndings(content, oldString, newString)
+	}
 
 	info, err := os.Stat(realPath)
 	if err != nil {

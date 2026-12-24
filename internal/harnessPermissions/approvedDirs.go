@@ -5,6 +5,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // approvedDirs is the process-wide set of directories whose file tools and safe bash commands do not need approval.
@@ -21,7 +23,7 @@ func baseApprovedDirs() map[string]bool {
 	// Policies compare against symlink-resolved paths, so the map keys must be
 	// resolved too. Without this, launching from a symlinked directory would
 	// prompt for files in the real cwd.
-	real, err := filepath.EvalSymlinks(cwd)
+	real, err := platform.EvalSymlinks(cwd)
 	if err != nil {
 		log.Printf("cannot resolve working directory %q, no directory is pre-approved: %v", cwd, err)
 		return map[string]bool{}

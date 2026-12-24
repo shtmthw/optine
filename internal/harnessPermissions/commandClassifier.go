@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/shtmthw/optine/internal/platform"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -217,7 +219,7 @@ func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, erro
 	}
 
 	// ./script or /usr/bin/x: we match on the typed name, so a path is never "ls"
-	if strings.Contains(name, "/") {
+	if strings.Contains(filepath.ToSlash(name), "/") {
 		p, err := resolvePathIn(fsys, dir, name)
 		if err != nil {
 			return act, dir, err
@@ -239,8 +241,14 @@ func classifyCall(fsys FS, c *syntax.CallExpr, dir string) (Action, string, erro
 
 	var pathWords, readWords []word
 	args := words[1:]
+	if name == "grep" && platform.BackslashPaths {
+		args = withoutGrepPattern(args)
+	}
 	if name == "find" {
 		starts, expr := splitFind(args)
+		if runtime.GOOS == "darwin" {
+			starts, expr = splitBSDFind(args)
+		}
 		pathWords = starts
 		for i, w := range expr {
 			switch w.Text {
@@ -294,7 +302,7 @@ func pathArgs(args []word) ([]word, error) {
 			continue
 		}
 		if !afterDD && strings.HasPrefix(a.Text, "-") && len(a.Text) > 1 {
-			if strings.Contains(a.Text, "/") {
+			if strings.Contains(filepath.ToSlash(a.Text), "/") {
 				return nil, fmt.Errorf("flag %q contains a path, pass it as a separate argument", a.Text)
 			}
 			// diff --from-file=.env opens the file without a path argument.
@@ -326,6 +334,83 @@ func splitFind(args []word) (starts, expr []word) {
 	return starts, args[i:]
 }
 
+// splitBSDFind is splitFind for macOS's find, which takes more options before
+// its paths than GNU find does. They can be joined (-xs), and -f names a path.
+func splitBSDFind(args []word) (starts, expr []word) {
+	i := 0
+	for i < len(args) && len(args[i].Text) > 1 && args[i].Text[0] == '-' {
+		opts := args[i].Text[1:]
+		i++
+		if opts == "-" {
+			break
+		}
+		switch opts = strings.TrimLeft(opts, "EHLPXdsx"); {
+		case opts == "":
+		case opts[0] != 'f': // not an option: find itself refuses it
+			return starts, args[i-1:]
+		case len(opts) > 1: // -f/etc
+			starts = append(starts, word{Text: opts[1:], GlobAt: -1})
+		case i < len(args): // -f /etc
+			starts = append(starts, args[i])
+			i++
+		}
+	}
+
+	more, expr := splitFind(args[i:])
+	return append(starts, more...), expr
+}
+
+// withoutGrepPattern drops the patterns from grep's arguments where a
+// backslash separates paths. There, pathArgs would take 'process\.env' for the
+// file .env in the directory process, and '\bword' for a file at the root of
+// the drive. Only patterns that can be misread that way are dropped, and only
+// when every flag is one whose meaning is certain; otherwise all arguments are
+// kept and checked as paths, as they are everywhere else.
+func withoutGrepPattern(args []word) []word {
+	const plain = "EFGPHLRTUVZabchilnoqrsuvwxyz0123456789"
+
+	var kept, operands []word
+	explicit := false // a -e gives the pattern, so every operand is a file
+	for i := 0; i < len(args); i++ {
+		t := args[i].Text
+		switch {
+		case strings.HasPrefix(t, "--include=") || strings.HasPrefix(t, "--exclude=") || strings.HasPrefix(t, "--exclude-dir=") || strings.HasPrefix(t, "--color"):
+			kept = append(kept, args[i])
+		case strings.HasPrefix(t, "--"):
+			return args
+		case strings.HasPrefix(t, "-") && len(t) > 1:
+			rest := strings.TrimLeft(t[1:], plain)
+			kept = append(kept, args[i])
+			if rest == "" || (strings.Contains("ABCm", rest[:1]) && len(rest) > 1 && strings.Trim(rest[1:], "0123456789") == "") {
+				continue // -rn, -A3
+			}
+			if !strings.Contains("eABCm", rest) {
+				return args
+			}
+			if i++; i == len(args) {
+				return args
+			}
+			if rest == "e" {
+				explicit = true
+				if misreadPattern(args[i]) {
+					continue
+				}
+			}
+			kept = append(kept, args[i])
+		default:
+			operands = append(operands, args[i])
+		}
+	}
+	if !explicit && len(operands) > 0 && misreadPattern(operands[0]) {
+		operands = operands[1:]
+	}
+	return append(kept, operands...)
+}
+
+func misreadPattern(w word) bool {
+	return w.GlobAt < 0 && (strings.Contains(w.Text, `\`) || strings.HasPrefix(w.Text, "//"))
+}
+
 func classifyRedirs(fsys FS, rs []*syntax.Redirect, dir string) (Class, []Access, error) {
 	var class Class
 	var paths []Access
@@ -355,9 +440,15 @@ func classifyRedirs(fsys FS, rs []*syntax.Redirect, dir string) (Class, []Access
 		if err != nil {
 			return 0, nil, err
 		}
+		if w.GlobAt < 0 && w.Text == "/dev/null" {
+			continue
+		}
 		p, err := wordPath(fsys, dir, w)
 		if err != nil {
 			return 0, nil, err
+		}
+		if platform.IsDevice(p) { // bash would create an undeletable file
+			return 0, nil, fmt.Errorf("%q is a device name on Windows, not a file; use /dev/null to discard output", w.Text)
 		}
 		if w.GlobAt >= 0 {
 			return 0, nil, errors.New("glob in redirect target")
@@ -465,11 +556,12 @@ func wordPath(fsys FS, dir string, w word) (string, error) {
 	if w.GlobAt < 0 {
 		return resolvePathIn(fsys, dir, w.Text)
 	}
-	if strings.Contains(w.Text[w.GlobAt:], "..") {
+	text := filepath.ToSlash(w.Text)
+	if strings.Contains(text[w.GlobAt:], "..") {
 		return "", errors.New("glob containing .. is not supported")
 	}
-	prefix := w.Text[:w.GlobAt]
-	if err := globReachesSensitive(w.Text[strings.LastIndex(prefix, "/")+1:]); err != nil {
+	prefix := text[:w.GlobAt]
+	if err := globReachesSensitive(text[strings.LastIndex(prefix, "/")+1:]); err != nil {
 		return "", err
 	}
 	base := "."
@@ -518,6 +610,10 @@ func resolvePath(dir, p string) (string, error) {
 
 // resolvePathIn is resolvePath through fsys.
 func resolvePathIn(fsys FS, dir, p string) (string, error) {
+	p, err := platform.BashPath(dir, p)
+	if err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(dir, p)
 	}
