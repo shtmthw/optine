@@ -117,8 +117,11 @@ func networkPath(dir, p string) (string, error) {
 func fromBash(p string) (string, error) {
 	p = strings.ReplaceAll(p, ":", bashColon)
 
-	if len(p) >= 2 && isLetter(p[1]) && (len(p) == 2 || p[2] == '/') {
-		return strings.ToUpper(p[1:2]) + ":" + filepath.Clean(`\`+p[2:]), nil
+	if len(p) == 2 && isLetter(p[1]) {
+		p += "/"
+	}
+	if len(p) > 2 && isLetter(p[1]) && p[2] == '/' {
+		return strings.ToUpper(p[1:2]) + ":" + filepath.FromSlash(p[2:]), nil
 	}
 	if rest, ok := strings.CutPrefix(p+"/", "/tmp/"); ok {
 		return filepath.Join(os.TempDir(), rest), nil

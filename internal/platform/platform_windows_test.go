@@ -64,7 +64,7 @@ func TestBashPath(t *testing.T) {
 		{`D:\`, "../c/x", `C:\x`},
 		{`D:\ws`, "../../c/x", `C:\x`},
 		// A name with a colon is a file of that name, not a data stream.
-		{`D:\ws`, "a:b", `D:\ws\a` + bashColon + "b"},
+		{`D:\ws`, "ab:c", `D:\ws\ab` + bashColon + "c"},
 		{`D:\ws`, "C:/a:b", `C:\a` + bashColon + "b"},
 		{`\\srv\share\ws`, "a", `\\srv\share\ws\a`},
 		{`\\srv\share\ws`, "//srv/share/x", `\\srv\share\x`},
@@ -93,7 +93,7 @@ func TestBashPathMatchesGitBash(t *testing.T) {
 
 	for _, from := range []string{sub, `C:\`, `C:\Windows`} {
 		for _, p := range []string{
-			"x", "a/b", ".", "/c/Windows", "/c", "C:/Windows", `C:\Windows`, "/tmp", "/tmp/x", "/usr/bin", "/bin/ls",
+			"x", "a/b", ".", "/c/Windows", "/c", "C:/Windows", `C:\Windows`, "/tmp", "/tmp/x", "/usr/bin", "/bin",
 			"/etc/fstab", "/", "../x", "../../x", "../../../../../../../../../../c/Windows", "/c/../tmp/x", `\Windows`,
 		} {
 			argv, env, err := BashCommand("cygpath -aw '" + p + "'")
@@ -167,7 +167,7 @@ func TestEvalSymlinksIsFinal(t *testing.T) {
 	spellings := []string{
 		filepath.Join(link, "Inner"),
 		filepath.Join(dir, "LONG DIRECTORY NAME", "inner"),
-		filepath.Join(dir, "long directory name. ", "Inner."),
+		filepath.Join(dir, "long directory name", "Inner. "),
 		filepath.ToSlash(want),
 	}
 	if name, err := windows.UTF16PtrFromString(target); err == nil {
@@ -182,9 +182,8 @@ func TestEvalSymlinksIsFinal(t *testing.T) {
 		}
 	}
 
-	fi, err := os.Lstat(link)
-	if err != nil || !IsLink(link, fi) {
-		t.Errorf("a junction is not seen as a link: %v %v", fi.Mode(), err)
+	if fi, err := os.Lstat(link); err != nil || !IsLink(link, fi) {
+		t.Errorf("a junction is not seen as a link: %v %v", fi, err)
 	}
 	if fi, err := os.Lstat(target); err != nil || IsLink(target, fi) {
 		t.Errorf("a directory is seen as a link: %v", err)

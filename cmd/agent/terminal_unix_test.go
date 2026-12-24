@@ -21,14 +21,15 @@ func startInTerminal(bin, dir string, env []string, cols, rows int) (*terminal, 
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.IoctlSetWinsize(int(pty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)}); err != nil {
-		return nil, err
-	}
 	tty, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer tty.Close()
+	// On this end: macOS has no size to set until it is open.
+	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)}); err != nil {
+		return nil, err
+	}
 
 	cmd := exec.Command(bin)
 	cmd.Dir, cmd.Env = dir, env

@@ -102,10 +102,11 @@ func Attend(ask AskFunc) (release func()) {
 }
 
 // Env returns the proxy variables that point bash's tools at proxyURL.
-// NO_PROXY is never set.
+// NO_PROXY is never set. The lowercase names come last: Windows keeps only the
+// last of two names that differ in case, and curl and wget need that one.
 func Env(proxyURL string) []string {
 	var env []string
-	for _, k := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		env = append(env, k+"="+proxyURL)
 	}
 

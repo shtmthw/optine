@@ -40,8 +40,11 @@ type terminal struct {
 type step struct {
 	tool   string
 	args   map[string]any
-	answer string // typed when optine asks for approval; "" when it must not ask
 	result string // regexp
+	// When optine has to ask: what its question mentions first, without white
+	// space, and the answer to type. A question that is not expected here
+	// stops the test, since nobody answers it.
+	about, answer string
 }
 
 func TestEndToEnd(t *testing.T) {
@@ -75,19 +78,22 @@ func TestEndToEnd(t *testing.T) {
 
 	steps := []step{
 		// Reading in the workspace needs no approval.
-		{"bash", map[string]any{"command": "ls && cat notes.txt | grep -n beta"}, "", `notes\.txt(.|\n)*2:beta(.|\n)*\[exit code 0\]`},
-		{"read_file", map[string]any{"path": "notes.txt"}, "", `alpha\r?\nbeta\r?\ngamma`},
+		{tool: "bash", args: map[string]any{"command": "ls && cat notes.txt | grep -n beta"}, result: `notes\.txt(.|\n)*2:beta(.|\n)*\[exit code 0\]`},
+		{tool: "read_file", args: map[string]any{"path": "notes.txt"}, result: `alpha\r?\nbeta\r?\ngamma`},
 		// Written over two lines with \n, as models do.
-		{"edit_file", map[string]any{"path": "notes.txt", "old_string": "alpha\nbeta", "new_string": "ALPHA\nBETA\nextra"}, "", `^EDIT_OK `},
+		{tool: "edit_file", args: map[string]any{"path": "notes.txt", "old_string": "alpha\nbeta", "new_string": "ALPHA\nBETA\nextra"}, result: `^EDIT_OK `},
 		// A directory that was not there when optine started is asked about.
-		{"write_file", map[string]any{"path": "sub/dir/new file.txt", "content": "created\n"}, "y", `^WRITE_OK `},
-		{"bash", map[string]any{"command": `cd sub/dir && cat "new file.txt" > 'cópy.txt' 2>/dev/null`}, "", `\[exit code 0\]`},
+		{tool: "write_file", args: map[string]any{"path": "sub/dir/new file.txt", "content": "created\n"}, result: `^WRITE_OK `,
+			about: `Wantstocreateafile`, answer: "y"},
+		{tool: "bash", args: map[string]any{"command": `cd sub/dir && cat "new file.txt" > 'cópy.txt' 2>/dev/null`}, result: `\[exit code 0\]`},
 		// A program is asked about, then runs with a usable environment.
-		{"bash", map[string]any{"command": "go env GOOS > goos.txt"}, "y", `\[exit code 0\]`},
+		{tool: "bash", args: map[string]any{"command": "go env GOOS > goos.txt"}, result: `\[exit code 0\]`,
+			about: `askedbecauseitrunsaprogram`, answer: "y"},
 		// Refused by the user, refused by the policy.
-		{"bash", map[string]any{"command": "cat '" + secret + "'"}, "n", `the user denied this command: touches .*private\.txt`},
-		{"bash", map[string]any{"command": "cat .env"}, "", `denied: touches a sensitive path`},
-		{"bash", map[string]any{"command": "echo $(whoami)"}, "", `^denied: `},
+		{tool: "bash", args: map[string]any{"command": "cat '" + secret + "'"}, result: `the user denied this command: touches .*private\.txt`,
+			about: `askedbecauseittouches`, answer: "n"},
+		{tool: "bash", args: map[string]any{"command": "cat .env"}, result: `denied: touches a sensitive path`},
+		{tool: "bash", args: map[string]any{"command": "echo $(whoami)"}, result: `^denied: `},
 	}
 
 	model := newStandIn(steps)
@@ -107,6 +113,8 @@ func TestEndToEnd(t *testing.T) {
 	tty.send("please change the notes\r")
 	for _, s := range steps {
 		if s.answer != "" {
+			// The buttons on screen can still be the last question's.
+			tty.expect(s.about)
 			tty.expect(`\[y\]once`)
 			tty.send(s.answer + "\r")
 		}
@@ -339,6 +347,10 @@ func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// No model answers at once. Without a pause two questions can follow
+		// each other within one frame, and a terminal is only sent what
+		// changed: the same buttons are not printed again.
+		time.Sleep(300 * time.Millisecond)
 		reply(map[string]any{"message": s.next(req.Messages), "done": true})
 	default:
 		http.NotFound(w, r)

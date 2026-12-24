@@ -24,8 +24,8 @@ func TestReadFilePolicyApprovedOnceWhenDenied(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Once should allow the read: %v", err)
 	}
-	if got != path {
-		t.Fatalf("got %q, want %q", got, path)
+	if want := mustResolve(t, dir, "a.txt"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 
 	if _, err := ReadFilePolicy(map[string]any{"path": path}, answerReader("n")); !errors.Is(err, ErrReadDenied) {
@@ -82,7 +82,7 @@ func TestWriteFilePolicyCreatesAndRejectsExisting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a fresh path should be approvable: %v", err)
 	}
-	if got != target || content != "hello" {
+	if got != mustResolve(t, dir, "new.txt") || content != "hello" {
 		t.Fatalf("got (%q, %q)", got, content)
 	}
 
@@ -157,7 +157,7 @@ func TestEditFilePolicyReturnsStringsOnApproval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("approval should succeed: %v", err)
 	}
-	if real != path || old != "world" || newS != "there" {
+	if real != mustResolve(t, dir, "a.txt") || old != "world" || newS != "there" {
 		t.Fatalf("got (%q, %q, %q)", real, old, newS)
 	}
 }
