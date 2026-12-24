@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Directories we never snapshot. A real version should read .gitignore too.
@@ -215,7 +217,7 @@ func writeAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 	if err := os.Chmod(tmp.Name(), perm); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return platform.Rename(tmp.Name(), path)
 }
 
 // PutObject stores data under its SHA-256 in storeDir/objects, once, and

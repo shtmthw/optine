@@ -13,17 +13,14 @@ package harnessProxy
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
@@ -105,10 +102,11 @@ func Attend(ask AskFunc) (release func()) {
 }
 
 // Env returns the proxy variables that point bash's tools at proxyURL.
-// NO_PROXY is never set.
+// NO_PROXY is never set. The lowercase names come last: Windows keeps only the
+// last of two names that differ in case, and curl and wget need that one.
 func Env(proxyURL string) []string {
 	var env []string
-	for _, k := range []string{"http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		env = append(env, k+"="+proxyURL)
 	}
 
@@ -154,29 +152,6 @@ func SecureSocket() (string, error) {
 	})
 
 	return secureSocket, secureErr
-}
-
-// removeStaleSocketDirs removes this user's socket dirs left by optine
-// processes that have exited.
-func removeStaleSocketDirs() {
-	dirs, _ := filepath.Glob(filepath.Join(os.TempDir(), "optine-proxy-*-*"))
-	for _, d := range dirs {
-		rest := strings.TrimPrefix(filepath.Base(d), "optine-proxy-")
-		pid, err := strconv.Atoi(rest[:max(strings.IndexByte(rest, '-'), 0)])
-		if err != nil || pid == os.Getpid() {
-			continue
-		}
-		fi, err := os.Lstat(d)
-		if err != nil || !fi.IsDir() {
-			continue
-		}
-		if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
-			continue
-		}
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-			_ = os.RemoveAll(d)
-		}
-	}
 }
 
 func serve(ln net.Listener, secure bool) {

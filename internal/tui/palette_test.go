@@ -3,6 +3,7 @@ package tui
 import (
 	"bufio"
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -319,15 +320,15 @@ func headerParts(t *testing.T, line string) (title, center string, centerCol int
 // the center and directory shrink first, then the title.
 func TestHeaderBarLayout(t *testing.T) {
 	oldHome := userHome
-	userHome = "/home/u"
+	userHome = filepath.FromSlash("/home/u")
 	t.Cleanup(func() { userHome = oldHome })
 
 	const (
 		provider = "Ollama"
 		model    = "qwen2.5-coder:7b"
 		uid      = "20260101T000000Z-abcd1234"
-		dir      = "/home/u/projects/optine"
 	)
+	dir := filepath.FromSlash("/home/u/projects/optine")
 
 	cases := []struct {
 		width                int
@@ -349,7 +350,7 @@ func TestHeaderBarLayout(t *testing.T) {
 		}
 
 		title, center, col, right := headerParts(t, line)
-		if title != tc.title || center != tc.center || right != tc.right {
+		if title != tc.title || center != tc.center || right != filepath.FromSlash(tc.right) {
 			t.Fatalf("width %d: got title=%q center=%q right=%q\nrow: %q", tc.width, title, center, right, plainText(line))
 		}
 		if want := (tc.width - lipgloss.Width(center)) / 2; col != want {
@@ -467,5 +468,17 @@ func TestCommandOutputIsBoxed(t *testing.T) {
 	m, _ = update(m, logLineMsg{text: "session saved"})
 	if last := m.messages[len(m.messages)-1]; last.Role != roleEvent {
 		t.Fatalf("agent-run log line should stay an event, got %+v", last)
+	}
+}
+
+func TestTildePathKeepsTheSystemsSeparator(t *testing.T) {
+	oldHome := userHome
+	userHome = filepath.FromSlash("/home/u")
+	t.Cleanup(func() { userHome = oldHome })
+
+	for in, want := range map[string]string{"/home/u": "~", "/home/u/a/b": "~/a/b", "/home/user2": "/home/user2"} {
+		if got := tildePath(filepath.FromSlash(in)); got != filepath.FromSlash(want) {
+			t.Errorf("tildePath(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

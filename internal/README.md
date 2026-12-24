@@ -64,6 +64,7 @@ flowchart TD
 | [`harnessSession`](harnessSession/README.md) | Session history, the system prompt cache, persistence, transcripts and rewind |
 | [`harnessSnapshotter`](harnessSnapshotter/README.md) | Git-backed and content-addressed snapshots, revert and redo |
 | [`harnessMemory`](harnessMemory/README.md) | The casual memory notebook |
+| [`platform`](platform/platform.go) | What differs between Linux, macOS and Windows: which bash runs, killing a process tree, path spelling, links, file locks |
 | `systemPrompts` | The prompt text: native and envelope protocols, crawlers, memory, `read_file` paging |
 | `slashCommands` | The single list of slash commands per scope (launcher, local session, remote session) and mode (Casual, Secure); the palette and `/help` both read it |
 | `approval` | The bridge between the harness asking "a person has to answer this" and whichever interface is active |
@@ -72,7 +73,9 @@ flowchart TD
 ## Where optine keeps its files
 
 Everything lives in your user config directory under `optine`, for example
-`~/.config/optine/` on Linux (it follows `XDG_CONFIG_HOME`):
+`~/.config/optine/` on Linux (it follows `XDG_CONFIG_HOME`),
+`~/Library/Application Support/optine/` on macOS and `%AppData%\optine\` on
+Windows. The other pages write the Linux path:
 
 | Path | What |
 | --- | --- |
@@ -91,9 +94,10 @@ Everything lives in your user config directory under `optine`, for example
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs on every
 push and pull request:
 
-1. `gofmt`, `go vet`, `go test`, `go test -race` and `go build`
+1. `gofmt`, `go vet`, `go test`, `go test -race` and `go build`, on Linux,
+   macOS and Windows
 2. golangci-lint v2.15.0 with govet, staticcheck and unused
-   ([`.github/golangci.yml`](../.github/golangci.yml))
+   ([`.github/golangci.yml`](../.github/golangci.yml)), once per system
 3. govulncheck
 
 To run the same checks locally:
@@ -104,6 +108,12 @@ go vet ./...
 go test -race ./...
 golangci-lint run --config .github/golangci.yml ./...
 ```
+
+[`TestEndToEnd`](../cmd/agent/e2e_test.go) builds optine, starts it in a real
+terminal (a pty, or a pseudo console on Windows) and works through a session
+with a stand-in Ollama server as the model: tool calls, approvals, `/revert`,
+`/redo`, `/quit` and `/resume`. It needs Ollama's port, 11434, and skips when
+Ollama is running.
 
 The Secure Mode tests run real sandboxes and skip where bubblewrap cannot
 run. `TestRandomFlows` checks random sequences of merges, reverts, redos,

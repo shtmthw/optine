@@ -44,7 +44,9 @@ asks.
 Replaces `old_string`, which must occur exactly once in the file, with
 `new_string`; with `append: true` it adds `new_string` to the end instead.
 The change is written atomically, under a lock on a hidden sidecar file next
-to it (`.name.lock`), so two editors cannot interleave. The interface shows
+to it (`.name.lock`), so two editors cannot interleave. On Windows, where git
+checks text files out with CRLF line endings, an edit to such a file matches
+and writes CRLF even though the model writes `\n`. The interface shows
 every edit as a side-by-side diff of the old and new lines with line numbers.
 Each edit, and each denied edit, is recorded in the audit log.
 
@@ -67,7 +69,11 @@ subshells, heredocs, background jobs and brace expansion are rejected.
 - The default timeout is 30 seconds. The model can ask for up to 60 minutes
   with `timeout_ms` for installs and builds. Nothing is left running: every
   command is stopped at its timeout, and an interrupt kills its whole
-  process group.
+  process group (on Windows, its job object).
+- On Windows the commands run in Git Bash, found through `git` on your `PATH`
+  or where the installer put it. The `bash` in System32 is never used: it runs
+  inside WSL, on another filesystem. Without Git for Windows, bash is
+  unavailable and says so; the other tools work.
 - Every command is classified before it runs. Safe reads and writes inside
   the workspace run at once; anything else asks. See
   [the bash classifier](../harnessPermissions/README.md#the-bash-classifier).

@@ -1,0 +1,5 @@
+# Same bytes on every system: gofmt and the tests compare exact text, and Git
+# for Windows would otherwise check files out with CRLF line endings.
+* text=auto eol=lf
+*.png binary
+*.pdf binary

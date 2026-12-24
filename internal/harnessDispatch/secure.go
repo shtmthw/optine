@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/shtmthw/optine/internal/dataTypes"
 	"github.com/shtmthw/optine/internal/harnessMemory"
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSandbox"
 	"github.com/shtmthw/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Secure Mode branches of the file tools. They run the same policies, with
@@ -41,8 +41,8 @@ func casualMemory(path string) (string, bool) {
 
 	same := filepath.Clean(abs) == filepath.Clean(mem)
 	if !same && filepath.Base(abs) == filepath.Base(mem) {
-		a, errA := filepath.EvalSymlinks(filepath.Dir(abs))
-		m, errM := filepath.EvalSymlinks(filepath.Dir(mem))
+		a, errA := platform.EvalSymlinks(filepath.Dir(abs))
+		m, errM := platform.EvalSymlinks(filepath.Dir(mem))
 		same = errA == nil && errM == nil && a == m
 	}
 	if !same {
@@ -53,7 +53,7 @@ func casualMemory(path string) (string, bool) {
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", false
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Nlink != 1 {
+	if links, ok := platform.LinkCount(abs, fi); !ok || links != 1 {
 		return "", false
 	}
 

@@ -15,6 +15,7 @@ import (
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSession"
 	"github.com/shtmthw/optine/internal/harnessTools"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // The results of one response may take toolResultsWindowShare percent of the
@@ -123,7 +124,7 @@ func insideSavedToolOutput(path string) bool {
 	if err != nil {
 		return false
 	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
+	if real, err := platform.EvalSymlinks(abs); err == nil {
 		abs = real
 	}
 

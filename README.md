@@ -9,9 +9,9 @@
 ![Status: alpha](https://img.shields.io/badge/status-alpha-7D56F4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-| 5 providers | 2 tool protocols | 5 tools | 2 safety modes | 763 passing tests | 8 direct dependencies |
+| 5 providers | 2 tool protocols | 5 tools | 2 safety modes | 795 passing tests | 9 direct dependencies |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 549 tests + 214 subtests | one Go binary |
+| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 581 tests + 214 subtests | one Go binary |
 
 </div>
 
@@ -39,7 +39,7 @@ your files until you have read it.
 | **The context window** | optine reads each model's real window (Ollama loads the model and reports it). Tool output is budgeted to a quarter of it, about 6 KB on an 8K model and 96 KB on a 128K one. Past three quarters it compacts, and if a provider still says "too long" it shrinks the request and sends it again, up to 8 times per run. |
 | **Reasoning controls** | One `/effort` setting is mapped onto OpenRouter's and OpenAI's `reasoning.effort`, Anthropic's `output_config.effort`, Ollama's `think` or vLLM's `reasoning_effort`, using the levels each model actually accepts, or plain on/off. |
 | **How much you trust the work** | **Casual Mode**: a bash classifier and approvals. **Secure Mode**: a bubblewrap sandbox over a read-only workspace, with every change staged for `/review` and `/merge`. |
-| **The machine** | Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode on Linux, Casual Mode everywhere. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
+| **The machine** | Linux, macOS and Windows. Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode on Linux, Casual Mode everywhere. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
 
 ## It earns trust, and shows its work
 
@@ -74,11 +74,12 @@ your files until you have read it.
   [contextFit_test.go](internal/harnessCore/contextFit_test.go) ·
   [midRunCompact_test.go](internal/harnessCore/midRunCompact_test.go)
 
-On this commit, `go test ./...` runs 549 tests and 214 subtests, all
-passing, in about 10 seconds on a desktop, with Secure Mode's real-sandbox
-tests included. There are 18,490 lines of tests for 22,211 lines of
-production Go. The suite also passes under the race detector, and CI adds
-golangci-lint (staticcheck, unused) and govulncheck.
+On this commit, `go test ./...` runs 581 tests and 214 subtests on Linux, all
+passing, with Secure Mode's real-sandbox tests and an
+[end-to-end run](cmd/agent/e2e_test.go) of the program in a real terminal
+included. There are 20,496 lines of tests for 23,590 lines of production Go.
+CI runs the suite on Linux, macOS and Windows, with and without the race
+detector, and adds golangci-lint (staticcheck, unused) and govulncheck.
 
 ## Everything else you would expect
 
@@ -97,13 +98,17 @@ golangci-lint (staticcheck, unused) and govulncheck.
 
 ## Quickstart
 
-You need Go 1.27.4, Linux or macOS, and a model: an OpenRouter key, a local
-server, or both.
+You need Go 1.27.4, a model (an OpenRouter key, a local server, or both), and
+Linux, macOS or Windows 10 or newer. On Windows, install
+[Git for Windows](https://git-scm.com/download/win) too: optine runs the
+model's commands in its Git Bash.
 
 ```sh
 git clone https://github.com/shtmthw/optine && cd optine
 go build -o optine ./cmd/agent      # or: go build -o ~/.local/bin/optine ./cmd/agent
 ```
+
+On Windows, name it `optine.exe`: `go build -o optine.exe ./cmd/agent`.
 
 optine works in the directory you start it from, so start it inside your
 project:

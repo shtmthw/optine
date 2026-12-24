@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -27,14 +28,27 @@ func TestCasualBashUsesTheProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	raw, _ := json.Marshal(map[string]any{"command": "printenv HTTPS_PROXY http_proxy NO_PROXY"})
+	raw, _ := json.Marshal(map[string]any{"command": "env"})
 	out := bashTool(context.Background(), s, raw, bufio.NewReader(strings.NewReader("y\n")))
 
-	lines := strings.Split(strings.TrimSpace(out.Text), "\n")
-	if len(lines) < 3 || !strings.HasPrefix(lines[0], "http://127.0.0.1:") || lines[0] != lines[1] {
-		t.Fatalf("bash should get the proxy variables:\n%s", out.Text)
+	got := map[string]string{}
+	for _, line := range strings.Split(out.Text, "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			got[name] = value
+		}
 	}
-	if !strings.Contains(out.Text, "[exit code 1]") {
-		t.Fatalf("NO_PROXY must not be set (printenv exits 1 for a missing variable):\n%s", out.Text)
+	want := []string{"http_proxy", "https_proxy", "all_proxy"}
+	if runtime.GOOS != "windows" { // where these are the same variables
+		want = append(want, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+	}
+	for _, name := range want {
+		if !strings.HasPrefix(got[name], "http://127.0.0.1:") || got[name] != got["http_proxy"] {
+			t.Errorf("%s = %q, want optine's proxy", name, got[name])
+		}
+	}
+	for name := range got {
+		if strings.EqualFold(name, "NO_PROXY") {
+			t.Errorf("%s must not be set", name)
+		}
 	}
 }

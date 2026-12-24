@@ -9,8 +9,17 @@ permissions:
 
 jobs:
   test:
-    name: Test and build
-    runs-on: ubuntu-latest
+    name: Test and build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout
@@ -39,8 +48,17 @@ jobs:
         run: go build ./...
 
   lint:
-    name: Lint
+    name: Lint (${{ matrix.goos }})
     runs-on: ubuntu-latest
+
+    # Files for one system are only checked when linting for it.
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin, windows]
+
+    env:
+      GOOS: ${{ matrix.goos }}
 
     steps:
       - name: Checkout

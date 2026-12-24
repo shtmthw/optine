@@ -151,7 +151,7 @@ that message started. See [rewinding](../harnessSession/README.md#rewinding).
 
 ## Requirements
 
-Secure Mode is Linux only; macOS and other systems run Casual Mode. optine
+Secure Mode is Linux only; macOS and Windows run Casual Mode. optine
 checks the requirements by actually launching a test sandbox:
 
 1. bubblewrap 0.10 or newer (`/usr/bin/bwrap` is preferred, then your

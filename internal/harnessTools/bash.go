@@ -15,6 +15,7 @@ import (
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessProxy"
 	"github.com/shtmthw/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 var (
@@ -31,6 +32,10 @@ func BashToolCall(ctx context.Context, raw json.RawMessage, reader *bufio.Reader
 	defer BashMu.Unlock()
 
 	SessionOnce.Do(func() {
+		if _, _, err := platform.BashCommand(""); err != nil {
+			SessionErr = err
+			return
+		}
 		auditPath, err := harnessPermissions.DefaultAuditPath()
 		if err != nil {
 			SessionErr = err
@@ -149,7 +154,7 @@ func execBash(ctx context.Context, sb *harnessSandbox.Sandbox, root, command str
 		note = "\n[network proxy unavailable, ran without it: " + err.Error() + "]"
 	}
 
-	text, code := harnessPermissions.ExecContext(ctx, []string{"bash", "-c", command}, root, env, timeout)
+	text, code := harnessPermissions.ExecBashEnv(ctx, command, root, env, timeout)
 	return text + note, code
 }
 

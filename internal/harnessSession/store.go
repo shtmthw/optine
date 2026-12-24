@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // resolveSessionsDir is a var so tests can redirect persistence to a temp dir.
@@ -155,7 +156,7 @@ func Commit(s *Session) error {
 		return err
 	}
 
-	return os.Rename(tmpPath, filepath.Join(dir, s.UID+".json"))
+	return platform.Rename(tmpPath, filepath.Join(dir, s.UID+".json"))
 }
 
 // Meta is the header summary /resume shows without loading full histories.

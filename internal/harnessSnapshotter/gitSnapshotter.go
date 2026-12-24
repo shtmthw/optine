@@ -8,9 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
+
+// checkoutBatch is how many files one git checkout restores.
+const checkoutBatch = 100
 
 // GitAvailable reports whether a working git is installed. It runs git rather
 // than only looking it up, because some "git" stubs fail until dev tools exist.
@@ -115,9 +119,12 @@ func GitRevert(workdir, storeDir, beforeID, afterID string) ([]string, error) {
 			}
 		}
 
-		args := append([]string{"checkout", before, "--"}, changed...)
-		if _, err := git(workdir, storeDir, args...); err != nil {
-			return revertedPaths, err
+		// In batches: Windows allows 32K characters on a command line.
+		for batch := range slices.Chunk(changed, checkoutBatch) {
+			args := append([]string{"checkout", before, "--"}, batch...)
+			if _, err := git(workdir, storeDir, args...); err != nil {
+				return revertedPaths, err
+			}
 		}
 
 		for path, mode := range modes {
@@ -142,6 +149,7 @@ func git(workdir, storeDir string, args ...string) (string, error) {
 		"--work-tree", workdir,
 		"--literal-pathspecs",
 		"-c", "core.autocrlf=false",
+		"-c", "core.longpaths=true", // Windows only: paths over 260 characters
 		"-c", "core.excludesFile=" + os.DevNull,
 		"-c", "core.hooksPath=" + os.DevNull,
 	}

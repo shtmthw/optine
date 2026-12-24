@@ -3,6 +3,7 @@ package harnessSnapshotter
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -85,6 +86,9 @@ func TestRevertLeavesUntouchedFilesAlone(t *testing.T) {
 // An unchanged executable keeps its mode across Track/Revert, which the
 // content-addressed store has to re-apply after writing a fresh temp file.
 func TestRevertPreservesExecutableMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable mode")
+	}
 	work := t.TempDir()
 	store := t.TempDir()
 
@@ -117,10 +121,11 @@ func TestRevertPreservesExecutableMode(t *testing.T) {
 
 // A tampered manifest path must never escape the workdir.
 func TestLocalPathRejectsEscape(t *testing.T) {
-	if _, err := localPath("/tmp/work", "../evil"); err == nil {
+	work := filepath.FromSlash("/tmp/work")
+	if _, err := localPath(work, "../evil"); err == nil {
 		t.Fatal("path escaping workdir should be rejected")
 	}
-	if got, err := localPath("/tmp/work", "sub/file.txt"); err != nil || got != "/tmp/work/sub/file.txt" {
+	if got, err := localPath(work, "sub/file.txt"); err != nil || got != filepath.Join(work, "sub", "file.txt") {
 		t.Fatalf("localPath = %q, err=%v", got, err)
 	}
 }

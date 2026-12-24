@@ -1,6 +1,10 @@
 package harnessPermissions
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"github.com/shtmthw/optine/internal/platform"
+)
 
 // SavedToolOutputDirName holds, per session, tool output too large for the
 // context window, saved in full.
@@ -23,7 +27,7 @@ func InsideSavedToolOutput(realPath string) bool {
 	if root == "" {
 		return false
 	}
-	if real, err := filepath.EvalSymlinks(root); err == nil {
+	if real, err := platform.EvalSymlinks(root); err == nil {
 		root = real
 	}
 
