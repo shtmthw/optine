@@ -35,6 +35,25 @@ description, and the classifier's reason, for example *"asked because it runs
 a program whose effects can't be checked … `python3 -m unittest [exec]`"* or
 *"asked because it touches /, outside approved directories"*.
 
+### On macOS and Windows
+
+The rules are the same on every system. What a path means is not, so it is
+worked out the way the system does it:
+
+- **Case.** Both open `.env` when asked for `.ENV`, so sensitive names and
+  optine's own files are recognized in any case.
+- **macOS's `find`** takes paths where GNU find does not (`-x /etc`,
+  `-f /etc`). They are checked too.
+- **Windows paths in Git Bash.** `C:/dir`, `'C:\dir'`, `/c/dir` and `/tmp` are
+  mapped to the folder they open before they are checked, and so is a `..`
+  that climbs out of the drive. An unquoted `C:\dir` is refused with a hint,
+  because bash drops the backslashes.
+- **Windows links and names.** Directory junctions count as links, and short
+  names (`PROGRA~1`) are resolved. Network paths (`\\server\share`) outside
+  the workspace's own share are refused without looking at them, because
+  looking already sends your credentials to the server. Device names (`nul`)
+  and alternate data streams are not accepted as files.
+
 ## Answering a prompt
 
 | Answer | Effect |

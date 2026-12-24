@@ -2,6 +2,8 @@ package harnessPermissions
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,11 +13,24 @@ import (
 // promptly instead of waiting out its timeout, and says why in the output.
 func TestExecBashContextInterruptKillsCommand(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(200*time.Millisecond, cancel)
+	defer cancel()
 
-	start := time.Now()
-	text, code := ExecBashContext(ctx, "echo started; sleep 30", t.TempDir(), time.Minute)
-	elapsed := time.Since(start)
+	// Interrupt once the command runs; bash itself can take a while to start.
+	dir := t.TempDir()
+	interrupted := make(chan time.Time, 1)
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "running")); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		interrupted <- time.Now()
+		cancel()
+	}()
+
+	text, code := ExecBashContext(ctx, "echo started; touch running; sleep 30", dir, time.Minute)
+	elapsed := time.Since(<-interrupted)
 
 	if elapsed > 10*time.Second {
 		t.Fatalf("command ran %s after the interrupt", elapsed)

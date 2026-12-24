@@ -9,7 +9,9 @@ that saves, lists, reloads and rewinds it.
 ## What a session stores
 
 Each session has its own UID, shown in the header. After every run it is
-saved under `~/.config/optine/sessions/` on Linux, with:
+saved under `~/.config/optine/sessions/` on Linux
+([elsewhere on macOS and Windows](../README.md#where-optine-keeps-its-files)),
+with:
 
 - the full history, in a provider-neutral format,
 - the provider, model, working directory and prompt token count,
