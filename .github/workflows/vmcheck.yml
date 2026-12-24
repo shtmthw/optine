@@ -1,0 +1,52 @@
+name: VM check
+on:
+  push:
+    branches: [windows-macos-support]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, windows-11-arm, macos-15-intel]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Skipped tests
+        run: |
+          go test -v ./... > all.txt 2>&1 || true
+          echo "tests: $(grep -c '^--- PASS' all.txt) pass, $(grep -c '^ *--- FAIL' all.txt) fail, $(grep -c '^--- SKIP' all.txt) skip"
+          grep -A1 -E '^ *--- (SKIP|FAIL)' all.txt | grep -v -e '^--$' | sort | uniq -c | sort -rn | head -80
+          grep -E '^--- PASS: Test(EndToEnd|BashPath|BashRuns|BashEnv|Windows|EvalSymlinks|StartTree|GitRevertMany|SplitBSD|WriteFileBelow|Sensitive|Casual)' all.txt
+      - name: End to end, five times
+        run: go test ./cmd/agent -count=5
+      - name: Git not on PATH, and no Git at all
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          go test -c -o perms.exe ./internal/harnessPermissions
+          go test -c -o tools.exe ./internal/harnessTools
+          go test -c -o platform.exe ./internal/platform
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          where.exe git
+          where.exe bash
+          Push-Location internal/harnessPermissions
+          ..\..\perms.exe '-test.run=TestBashRunsExactly|TestBashEnvironment|TestWindows' '-test.v' | Select-String '^(---|PASS|FAIL)'
+          Pop-Location
+          reg query HKLM\SOFTWARE\GitForWindows
+          reg delete HKLM\SOFTWARE\GitForWindows /f
+          reg delete HKCU\SOFTWARE\GitForWindows /f
+          Push-Location internal/harnessTools
+          ..\..\tools.exe '-test.run=TestCasualBash|TestEditFile' '-test.v'
+          Pop-Location
+          Push-Location internal/platform
+          ..\..\platform.exe '-test.run=TestBashPath|TestToolPath' '-test.v'
+          Pop-Location
+          exit 0

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ type step struct {
 	// space, and the answer to type. A question that is not expected here
 	// stops the test, since nobody answers it.
 	about, answer string
+	network       string // the same for the proxy's question, which gets a yes
 }
 
 func TestEndToEnd(t *testing.T) {
@@ -76,6 +78,11 @@ func TestEndToEnd(t *testing.T) {
 	write(t, filepath.Join(outside, "private.txt"), "outside-secret\n")
 	secret := filepath.ToSlash(filepath.Join(outside, "private.txt"))
 
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "hello from the site\n")
+	}))
+	t.Cleanup(site.Close)
+
 	steps := []step{
 		// Reading in the workspace needs no approval.
 		{tool: "bash", args: map[string]any{"command": "ls && cat notes.txt | grep -n beta"}, result: `notes\.txt(.|\n)*2:beta(.|\n)*\[exit code 0\]`},
@@ -89,6 +96,9 @@ func TestEndToEnd(t *testing.T) {
 		// A program is asked about, then runs with a usable environment.
 		{tool: "bash", args: map[string]any{"command": "go env GOOS > goos.txt"}, result: `\[exit code 0\]`,
 			about: `askedbecauseitrunsaprogram`, answer: "y"},
+		// The network goes through optine's proxy, which asks about the host.
+		{tool: "bash", args: map[string]any{"command": "curl -sS " + site.URL + "/hello"}, result: `hello from the site(.|\n)*\[exit code 0\]`,
+			about: `askedbecauseitusesthenetwork`, answer: "y", network: `bashwantstoreach127.0.0.1`},
 		// Refused by the user, refused by the policy.
 		{tool: "bash", args: map[string]any{"command": "cat '" + secret + "'"}, result: `the user denied this command: touches .*private\.txt`,
 			about: `askedbecauseittouches`, answer: "n"},
@@ -117,6 +127,11 @@ func TestEndToEnd(t *testing.T) {
 			tty.expect(s.about)
 			tty.expect(`\[y\]once`)
 			tty.send(s.answer + "\r")
+		}
+		if s.network != "" {
+			tty.expect(s.network)
+			tty.expect(`\[y\]once`)
+			tty.send("y\r")
 		}
 	}
 	tty.expect("ALL-STEPS-DONE")
@@ -199,7 +214,7 @@ func checkAudit(t *testing.T, home string) {
 		}
 		return nil
 	})
-	for _, want := range []string{`"command":"go env GOOS \u003e goos.txt"`, `"decision":"allow","by":"user"`, `"decision":"deny","by":"user"`, `"decision":"deny","by":"policy"`} {
+	for _, want := range []string{`"command":"go env GOOS \u003e goos.txt"`, `"decision":"allow","by":"user"`, `"decision":"deny","by":"user"`, `"decision":"deny","by":"policy"`, `"command":"network GET 127.0.0.1:`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("the audit log has no %s:\n%s", want, log)
 		}
