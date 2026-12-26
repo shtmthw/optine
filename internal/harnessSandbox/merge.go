@@ -10,10 +10,10 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // MergeResult says what Merge did with each item.
@@ -269,7 +269,7 @@ func (sb *Sandbox) writeA(rel string, e entry, src string) error {
 		}
 		tmp := filepath.Join(filepath.Dir(dst), ".optine-link-"+filepath.Base(dst))
 		_ = os.Remove(tmp)
-		if err := os.Symlink(e.Target, tmp); err != nil {
+		if err := platform.Symlink(e.Target, tmp); err != nil {
 			return err
 		}
 		return os.Rename(tmp, dst)
@@ -290,7 +290,7 @@ func (sb *Sandbox) writeA(rel string, e entry, src string) error {
 		if err != nil {
 			return err
 		}
-		if curErr == nil && cur.Mode()&fs.ModeSymlink != 0 {
+		if curErr == nil && platform.IsLink(dst, cur) {
 			if err := os.Remove(dst); err != nil { // replace the link itself, never its target
 				return err
 			}
@@ -317,7 +317,7 @@ func (sb *Sandbox) removeA(rel string) error {
 	switch {
 	case err == nil, errors.Is(err, fs.ErrNotExist):
 		return nil
-	case errors.Is(err, syscall.ENOTEMPTY), errors.Is(err, syscall.EEXIST):
+	case platform.NotEmpty(err):
 		return errNotEmpty
 	}
 
@@ -339,7 +339,7 @@ func (sb *Sandbox) parentsA(rel string) error {
 			}
 		case err != nil:
 			return err
-		case fi.Mode()&fs.ModeSymlink != 0:
+		case platform.IsLink(cur, fi):
 			return fmt.Errorf("%s is a symlink; a merge never writes through links", cur)
 		case !fi.IsDir():
 			return fmt.Errorf("%s is not a directory", cur)
@@ -410,7 +410,7 @@ func (sb *Sandbox) rebuild(keep []Change) error {
 			return err
 		}
 		dst := filepath.Join(next, filepath.FromSlash(c.Path))
-		if fi, err := os.Lstat(dst); err == nil && isWhiteout(fi) {
+		if fi, err := os.Lstat(dst); err == nil && isWhiteout(dst, fi) {
 			if err := os.Remove(dst); err != nil { // a file replacing a deleted directory
 				return err
 			}
@@ -447,7 +447,7 @@ func (sb *Sandbox) makeParents(base, rel string) error {
 		switch {
 		case err == nil && fi.IsDir():
 			continue
-		case err == nil && isWhiteout(fi):
+		case err == nil && isWhiteout(dst, fi):
 			if err := os.Remove(dst); err != nil {
 				return err
 			}

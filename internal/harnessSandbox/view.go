@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // view is the workspace as sandboxed bash sees it: upper (B) layered over
@@ -28,8 +29,11 @@ func (v view) Lstat(name string) (fs.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	if abs == "/" {
+	if filepath.Dir(abs) == abs { // the root of the filesystem or drive
 		return os.Lstat(abs)
+	}
+	if platform.IsDevice(abs) {
+		return nil, &fs.PathError{Op: "lstat", Path: name, Err: syscall.ENOENT}
 	}
 
 	parent, err := v.EvalSymlinks(filepath.Dir(abs))
@@ -54,8 +58,11 @@ func (v view) EvalSymlinks(path string) (string, error) {
 		return "", err
 	}
 
-	resolved := "/"
-	rest := splitPath(abs)
+	if platform.IsDevice(abs) {
+		return "", &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
+	}
+
+	resolved, rest := splitVolume(abs)
 	links := 0
 
 	for len(rest) > 0 {
@@ -80,11 +87,11 @@ func (v view) EvalSymlinks(path string) (string, error) {
 			return "", &fs.PathError{Op: "lstat", Path: next, Err: errnoOf(err)}
 		}
 
-		if fi.Mode()&fs.ModeSymlink == 0 {
+		if !platform.IsLink(host, fi) {
 			if len(rest) > 0 && !fi.IsDir() {
 				return "", &fs.PathError{Op: "lstat", Path: next, Err: syscall.ENOTDIR}
 			}
-			resolved = next
+			resolved = asOnDisk(next, host)
 			continue
 		}
 
@@ -95,10 +102,11 @@ func (v view) EvalSymlinks(path string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		more := splitPath(target)
 		if filepath.IsAbs(target) {
-			resolved = "/"
+			resolved, more = splitVolume(target)
 		}
-		rest = append(splitPath(target), rest...)
+		rest = append(more, rest...)
 	}
 
 	return resolved, nil
@@ -125,7 +133,7 @@ func (v view) hostPath(abs string) (string, error) {
 			b := filepath.Join(v.upper, sub)
 			fi, err := os.Lstat(b)
 			switch {
-			case err == nil && isWhiteout(fi):
+			case err == nil && isWhiteout(b, fi):
 				return "", syscall.ENOENT
 			case err == nil && last:
 				return b, nil
@@ -185,6 +193,33 @@ func splitPath(p string) []string {
 	return strings.Split(filepath.ToSlash(p), "/")
 }
 
+// splitVolume splits an absolute path into the root of its filesystem ("/",
+// or a drive's such as C:\) and the elements below it.
+func splitVolume(abs string) (root string, rest []string) {
+	vol := filepath.VolumeName(abs)
+
+	return vol + string(filepath.Separator), splitPath(abs[len(vol):])
+}
+
+// asOnDisk returns next, a resolved path in the view whose entry lives at
+// host, with the entry's name as it is on disk. Windows opens a file by a
+// name in another case or its short 8.3 form too, and every later check
+// compares names.
+func asOnDisk(next, host string) string {
+	if !platform.BackslashPaths {
+		return next
+	}
+	real, err := platform.EvalSymlinks(host)
+	if err != nil {
+		return next
+	}
+	if next == host {
+		return real
+	}
+
+	return filepath.Join(filepath.Dir(next), filepath.Base(real))
+}
+
 // errnoOf digs the syscall errno out of err, so os.IsNotExist keeps working
 // on the errors the view returns.
 func errnoOf(err error) error {
@@ -194,4 +229,86 @@ func errnoOf(err error) error {
 	}
 
 	return err
+}
+
+// list calls fn for every entry of the workspace in the view, parents before
+// their contents. rel is its workspace-relative path, host where it lives: in
+// upper or in root. Entries that vanish or cannot be read on the way are
+// left out, and a directory that cannot be listed counts as empty.
+func (v view) list(fn func(rel, host string, fi fs.FileInfo) error) error {
+	return v.listDir(".", v.root, v.upper, fn)
+}
+
+// listDir lists the directory rel. lower and upper are where A and B have it,
+// "" when they do not or their version is hidden.
+func (v view) listDir(rel, lower, upper string, fn func(rel, host string, fi fs.FileInfo) error) error {
+	hidden := map[string]bool{} // names of A that B has an entry for
+
+	visit := func(dir, name string, fi fs.FileInfo, lower, upper string) error {
+		sub := filepath.Join(rel, name)
+		if err := fn(sub, filepath.Join(dir, name), fi); err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return nil
+		}
+
+		return v.listDir(sub, lower, upper, fn)
+	}
+
+	if upper != "" {
+		entries, err := os.ReadDir(upper)
+		if err != nil {
+			return err // B is optine's own; an unreadable B is an error
+		}
+		for _, e := range entries {
+			fi, err := e.Info()
+			if err != nil {
+				return err
+			}
+			b := filepath.Join(upper, e.Name())
+			hidden[platform.FoldName(e.Name())] = true
+			if isWhiteout(b, fi) {
+				continue
+			}
+
+			below := ""
+			if lower != "" && fi.IsDir() && !isOpaque(b) {
+				a := filepath.Join(lower, e.Name())
+				if ai, err := os.Lstat(a); err == nil && ai.IsDir() {
+					below = a
+				}
+			}
+			if err := visit(upper, e.Name(), fi, below, b); err != nil {
+				return err
+			}
+		}
+	}
+
+	if lower == "" {
+		return nil
+	}
+	entries, _ := os.ReadDir(lower)
+	for _, e := range entries {
+		if hidden[platform.FoldName(e.Name())] {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if err := visit(lower, e.Name(), fi, filepath.Join(lower, e.Name()), ""); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// isLink reports whether the view's entry at abs, which Lstat described as
+// fi, leads elsewhere.
+func (sb *Sandbox) isLink(abs string, fi fs.FileInfo) bool {
+	host, err := sb.FS().(view).hostPath(abs)
+
+	return err != nil || platform.IsLink(host, fi)
 }

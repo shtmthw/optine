@@ -13,9 +13,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// junction makes link lead to the directory target. Unlike a symlink it needs
-// no privilege, so any program can make one.
-func junction(t *testing.T, link, target string) {
+// mklink makes link lead to the directory target. Unlike a symlink a junction
+// needs no privilege, so any program can make one.
+func mklink(t *testing.T, link, target string) {
 	t.Helper()
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
 		t.Fatalf("mklink /J: %v\n%s", err, out)
@@ -34,7 +34,7 @@ func resolved(t *testing.T) string {
 
 func needGitBash(t *testing.T) string {
 	t.Helper()
-	root, err := gitRoot()
+	root, err := GitRoot()
 	if err != nil {
 		t.Skip(err)
 	}
@@ -163,7 +163,7 @@ func TestEvalSymlinksIsFinal(t *testing.T) {
 	want := filepath.Join(target, "Inner")
 
 	link := filepath.Join(dir, "link")
-	junction(t, link, target)
+	mklink(t, link, target)
 	spellings := []string{
 		filepath.Join(link, "Inner"),
 		filepath.Join(dir, "LONG DIRECTORY NAME", "inner"),
@@ -238,5 +238,39 @@ func TestRenameWaitsForAnotherProgram(t *testing.T) {
 	}
 	if got, err := os.ReadFile(to); err != nil || string(got) != "from" {
 		t.Fatalf("to = %q, %v", got, err)
+	}
+}
+
+// Without the privilege for symlinks a link to a directory is a junction, the
+// same as the one Windows makes.
+func TestJunction(t *testing.T) {
+	dir := resolved(t)
+	target := filepath.Join(dir, "the target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ours, theirs := filepath.Join(dir, "ours"), filepath.Join(dir, "theirs")
+	if err := Junction(target, ours); err != nil {
+		t.Fatal(err)
+	}
+	mklink(t, theirs, target)
+	for _, link := range []string{ours, theirs} {
+		got, err := os.Readlink(link)
+		if err != nil || got != target {
+			t.Errorf("%s leads to %q: %v", link, got, err)
+		}
+		if data, err := os.ReadFile(filepath.Join(link, "a.txt")); err != nil || string(data) != "a" {
+			t.Errorf("reading through %s: %q %v", link, data, err)
+		}
+	}
+	if err := os.Remove(ours); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "a.txt")); err != nil {
+		t.Errorf("removing the junction removed what it led to: %v", err)
 	}
 }

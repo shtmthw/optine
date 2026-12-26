@@ -310,20 +310,64 @@ func ExecBashEnv(parentCtx context.Context, command, dir string, env []string, t
 	return ExecContext(parentCtx, argv, dir, append(env, bashEnv...), timeout)
 }
 
-// ExecContext runs argv the way ExecBashContext runs bash: in dir, with env
-// and no stdin, killed with everything it started on timeout or when parent is
-// cancelled, with stdout and stderr capped together at MaxOutput. Secure Mode
-// passes the bwrap command line here, so both modes share one exec path. The
-// command inherits files as descriptors 3 and up; the caller closes them.
+// ExecContext runs argv (a whole command line, not shell text) in dir with env
+// through the same exec path as ExecBash: capped output, timeout, and the
+// whole process group killed on either. files become fd 3 and up in the
+// command. Secure Mode uses it to run bubblewrap.
 func ExecContext(parentCtx context.Context, argv []string, dir string, env []string, timeout time.Duration, files ...*os.File) (string, int) {
+	return ExecStarted(parentCtx, timeout, func(ctx context.Context, out *os.File) (Running, error) {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = dir
+		cmd.Env = env
+		cmd.Stdin = nil
+		cmd.ExtraFiles = files
+		cmd.Stdout, cmd.Stderr = out, out
+
+		return StartCommand(cmd)
+	})
+}
+
+// StartCommand starts cmd, made with ExecStarted's context, so that it and
+// what it started can be killed together.
+func StartCommand(cmd *exec.Cmd) (Running, error) {
+	kill, release, err := platform.StartTree(cmd)
+	if err != nil {
+		return Running{}, err
+	}
+
+	return Running{Kill: kill, Release: release, Wait: func() int { return exitCode(cmd.Wait()) }}, nil
+}
+
+func exitCode(waitErr error) int {
+	var ee *exec.ExitError
+	switch {
+	case waitErr == nil:
+		return 0
+	case errors.As(waitErr, &ee):
+		return ee.ExitCode()
+	}
+
+	return -1
+}
+
+// Running is a command that ExecStarted follows.
+type Running struct {
+	Wait    func() int   // waits for the command to exit and returns its exit code
+	Kill    func() error // ends the command and what it started
+	Release func()       // frees what Kill needs, after Wait and the end of the output
+}
+
+// ExecStarted runs what start starts, for commands that take more than an
+// exec.Cmd. start gets the file that takes the command's output, which it must
+// not use once Wait returned, and a context: when that ends, from the timeout or an interrupt,
+// the command has to be killed.
+//
+// The output ends when no process has it open any more, so the command's exit
+// alone does not end it. Where a command must not leave anything running, Wait
+// kills the rest before it returns.
+func ExecStarted(parentCtx context.Context, timeout time.Duration, start func(ctx context.Context, out *os.File) (Running, error)) (string, int) {
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
-
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = dir
-	cmd.Env = env
-	cmd.Stdin = nil
-	cmd.ExtraFiles = files
 
 	// one pipe for stdout+stderr so we can stop reading at the cap
 	pr, pw, err := os.Pipe()
@@ -331,35 +375,34 @@ func ExecContext(parentCtx context.Context, argv []string, dir string, env []str
 		return "failed to start: " + err.Error(), -1
 	}
 	defer pr.Close()
-	cmd.Stdout, cmd.Stderr = pw, pw
-	kill, release, err := platform.StartTree(cmd)
-	pw.Close()
+	cmd, err := start(ctx, pw)
 	if err != nil {
+		pw.Close()
 		return "failed to start: " + err.Error(), -1
 	}
-	defer release()
+	defer cmd.Release()
+
+	exited := make(chan int, 1)
+	go func() {
+		code := cmd.Wait()
+		if ctx.Err() != nil {
+			_ = cmd.Kill() // again: on macOS the first can miss a child that is just being forked
+		}
+		pw.Close()
+		exited <- code
+	}()
 
 	// In Casual Mode a background process that escapes the process group can
-	// keep this pipe open past the timeout. In Secure Mode bwrap runs with its
-	// own pid namespace and --die-with-parent, so killing bwrap takes every
-	// process of the command down with it.
+	// keep this pipe open past the timeout. In Secure Mode every process of
+	// the command goes down with it: on Linux bwrap runs with its own pid
+	// namespace and --die-with-parent, elsewhere Wait sees to it.
 	buf, _ := io.ReadAll(io.LimitReader(pr, MaxOutput+1))
 	truncated := len(buf) > MaxOutput
 	if truncated {
 		buf = buf[:MaxOutput]
-		_ = kill()
+		_ = cmd.Kill()
 	}
-	waitErr := cmd.Wait()
-
-	code := 0
-	if waitErr != nil {
-		var ee *exec.ExitError
-		if errors.As(waitErr, &ee) {
-			code = ee.ExitCode()
-		} else {
-			code = -1
-		}
-	}
+	code := <-exited
 
 	text := string(buf)
 	if truncated {

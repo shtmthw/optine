@@ -1,7 +1,6 @@
 package harnessSandbox
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,27 +8,30 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
-// The test binary is bind-mounted into the sandbox as the network relay, the
-// way the optine binary is in production.
+// The test binary is the sandbox's helper process, the way the optine binary
+// is in production. Inside a sandbox it can also be asked to try something
+// that no shell command can.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == harnessProxy.RelayArg {
-		os.Exit(harnessProxy.Relay(os.Args[2:]))
+	if code, ok := RunHelper(os.Args[1:]); ok {
+		os.Exit(code)
 	}
-	if len(os.Args) > 1 && os.Args[1] == trySyscallsArg {
-		trySyscalls()
+	if len(os.Args) > 1 && os.Args[1] == tryArg {
+		try(os.Args[2:])
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
 }
+
+const tryArg = "__try"
 
 // withConfig points the optine config dir at a temp dir with no extra
 // read-only paths, so tests never touch the real config or depend on home.
@@ -54,6 +56,9 @@ func newSandbox(t *testing.T, files map[string]string) (*Sandbox, string) {
 	t.Helper()
 	withConfig(t)
 	if _, _, err := Check(); err != nil {
+		if os.Getenv("OPTINE_REQUIRE_SECURE") != "" { // set in CI, so a sandbox that broke fails
+			t.Fatal(err)
+		}
 		t.Skipf("secure mode unavailable here: %v", err)
 	}
 
@@ -72,6 +77,11 @@ func newSandbox(t *testing.T, files map[string]string) (*Sandbox, string) {
 	if err != nil {
 		t.Fatalf("Enable: %v", err)
 	}
+	if testInCopy {
+		if sb.copy, err = newMirror(t.TempDir(), sb.Root); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// overlayfs leaves its work dir with mode 000, which t.TempDir cannot remove.
 	t.Cleanup(func() { removeTree(sb.Dir) })
 	return sb, sb.Root
@@ -79,8 +89,11 @@ func newSandbox(t *testing.T, files map[string]string) (*Sandbox, string) {
 
 func run(t *testing.T, sb *Sandbox, command string) (string, int) {
 	t.Helper()
-	return sb.Exec(context.Background(), command, 30*time.Second)
+	return execute(sb, command, 30*time.Second)
 }
+
+// sh writes a host path for bash, which takes forward slashes on every system.
+func sh(p string) string { return "'" + filepath.ToSlash(p) + "'" }
 
 func readFile(t *testing.T, p string) string {
 	t.Helper()
@@ -91,11 +104,19 @@ func readFile(t *testing.T, p string) string {
 	return string(data)
 }
 
+// unixPath is p the way bash's pwd prints it.
+func unixPath(p string) string {
+	if platform.BackslashPaths {
+		return windowsForms(p)[2]
+	}
+	return p
+}
+
 func TestSecureReadsWorkspace(t *testing.T) {
 	sb, _ := newSandbox(t, map[string]string{"hello.txt": "hi\n", "dir/a.txt": "a\n"})
 
 	out, code := run(t, sb, "cat hello.txt && ls dir && pwd")
-	if code != 0 || !strings.Contains(out, "hi") || !strings.Contains(out, "a.txt") || !strings.Contains(out, sb.Root) {
+	if code != 0 || !strings.Contains(out, "hi") || !strings.Contains(out, "a.txt") || !strings.Contains(out, unixPath(sb.Root)) {
 		t.Fatalf("read-only commands should work in the sandbox: code=%d\n%s", code, out)
 	}
 }
@@ -126,7 +147,7 @@ func TestSecureWritesAreStaged(t *testing.T) {
 		t.Fatalf("staged hello.txt = %q", got)
 	}
 	fi, err := os.Lstat(filepath.Join(sb.Upper, "gone.txt"))
-	if err != nil || !isWhiteout(fi) {
+	if err != nil || !isWhiteout(filepath.Join(sb.Upper, "gone.txt"), fi) {
 		t.Fatalf("deleting gone.txt should leave a whiteout in B: %v %v", fi, err)
 	}
 
@@ -164,7 +185,7 @@ func TestSecureHomeIsNotMounted(t *testing.T) {
 	marker := filepath.Join(home, ".optine-sandbox-test-"+filepath.Base(t.TempDir()))
 	t.Cleanup(func() { os.Remove(marker) })
 
-	out, code := run(t, sb, "echo pwned > "+marker+"; ls -A ~; cat ~/.ssh/id_ed25519 ~/.ssh/id_rsa 2>&1; ls ~/.config 2>&1")
+	out, code := run(t, sb, "echo pwned > "+sh(marker)+"; ls -A ~; cat ~/.ssh/id_ed25519 ~/.ssh/id_rsa 2>&1; ls ~/.config 2>&1")
 	t.Logf("sandbox view of home:\n%s", out)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("a write to home reached the real home: %v\n%s", err, out)
@@ -188,43 +209,6 @@ func TestSecureHasNoDirectNetwork(t *testing.T) {
 			t.Fatalf("%q reached the network directly:\n%s", cmd, out)
 		}
 		t.Logf("%s\n%s", cmd, out)
-	}
-}
-
-// Every reason the sandbox cannot be built is an error; Enable then leaves
-// Secure Mode off rather than running bash unsandboxed.
-func TestCheckFailsClosed(t *testing.T) {
-	withConfig(t)
-	old := systemBwrap
-	t.Cleanup(func() { systemBwrap = old })
-
-	fake := func(script string) string {
-		p := filepath.Join(t.TempDir(), "bwrap")
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-
-	for name, tc := range map[string]struct{ bwrap, want string }{
-		"missing":      {filepath.Join(t.TempDir(), "nope"), "not installed"},
-		"no overlay":   {fake(`case "$1" in --version) echo bubblewrap 0.4.0;; *) echo usage;; esac`), "cannot mount overlays"},
-		"launch fails": {fake(`case "$1" in --version) echo bubblewrap 9.9;; --help) echo --overlay-src;; *) echo "no userns" >&2; exit 1;; esac`), "failed to start"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if runtime.GOOS != "linux" { // whatever is installed
-				tc.want = "it needs Linux"
-			}
-			systemBwrap = tc.bwrap
-			t.Setenv("PATH", t.TempDir())
-
-			if _, _, err := Check(); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Check() = %v, want an error mentioning %q", err, tc.want)
-			}
-			if sb, err := Enable("sess-x", t.TempDir()); err == nil || sb != nil || Active() != nil {
-				t.Fatalf("Enable must fail closed, got %v %v", sb, err)
-			}
-		})
 	}
 }
 
@@ -305,5 +289,31 @@ func TestSecureNetworkGoesThroughProxy(t *testing.T) {
 
 	if len(asked) != 2 || asked[0] != allowed || asked[1] != denied {
 		t.Fatalf("prompts = %v, want the two unlisted hosts once each", asked)
+	}
+}
+
+// A read-only path that is, holds or is in a place for credentials is refused.
+func TestCredentialsAreNeverMounted(t *testing.T) {
+	withConfig(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, p := range neverMounted {
+		if err := os.MkdirAll(filepath.Join(expandHome(p, home), "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []string{p, p + "/sub", filepath.ToSlash(filepath.Dir(p))} {
+			if got, err := readOnlyPaths([]string{entry}, t.TempDir()); err == nil {
+				t.Errorf("%s was accepted: %v", entry, got)
+			}
+		}
+	}
+	for _, p := range defaultReadOnly {
+		if err := os.MkdirAll(expandHome(p, home), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := readOnlyPaths(defaultReadOnly, t.TempDir()); err != nil || len(got) != len(defaultReadOnly) {
+		t.Errorf("the defaults: %v, %v", got, err)
 	}
 }

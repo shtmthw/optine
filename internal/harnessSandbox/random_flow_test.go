@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +24,9 @@ import (
 // OPTINE_FLOW_SEEDS and OPTINE_FLOW_STEPS run more of them.
 func TestRandomFlows(t *testing.T) {
 	seeds, steps := 6, 45
+	if runtime.GOOS != "linux" { // starting a sandbox takes longer there
+		seeds = 2
+	}
 	if testing.Short() || raceEnabled {
 		seeds, steps = 1, 15
 	}

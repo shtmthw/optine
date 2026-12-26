@@ -1,0 +1,67 @@
+name: VM
+on:
+  push:
+    branches: [secure-mode-vm]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+    defaults:
+      run:
+        shell: bash
+    env:
+      OPTINE_REQUIRE_SECURE: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Linux namespaces
+        if: runner.os == 'Linux'
+        run: |
+          bwrap --version || true; sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          sudo apt-get install -y bubblewrap >/dev/null; bwrap --version
+      - name: Set up Secure Mode
+        if: runner.os == 'Windows'
+        run: go run ./cmd/agent sandbox-setup
+      - run: test -z "$(gofmt -l .)" && go vet ./...
+      - name: Test
+        run: |
+          set +e
+          go test ./... -v -timeout 25m > test.log 2>&1; r=$?; grep -a -E '^(ok|FAIL|---|panic)|^    --- FAIL' test.log | grep -a -v '^--- PASS' ; echo "PASSED $(grep -a -c '^--- PASS' test.log) FAILED $(grep -a -c '^--- FAIL' test.log) SKIPPED $(grep -a -c '^--- SKIP' test.log) SUBTESTS $(grep -a -c -E '^ +--- PASS' test.log)"; grep -a -B40 -E '^--- (FAIL|SKIP)' test.log | grep -a -v '^=== \|^--- PASS' | cut -c1-1500 | head -300; exit $r
+      - name: Slowest
+        if: always()
+        run: |
+          grep -a -E '^--- PASS' test.log | sed -E 's/.*PASS: (.*) \((.*)s\)/\2 \1/' | sort -rn | head -12
+      - name: Remove the setup and make it again
+        if: always() && runner.os == 'Windows'
+        run: |
+          set +e
+          go build -o /c/optine.exe ./cmd/agent
+          /c/optine.exe sandbox-remove; echo "code $?"
+          net user | grep optine; net localgroup | grep optine; ls /c/ProgramData/optine; ls "$APPDATA/optine"
+          netsh wfp show filters file=wfp.xml > /dev/null; echo "filters left: $(tr -d '\000' < wfp.xml | grep -c 'optine Secure Mode')"
+          /c/optine.exe sandbox-setup; echo "code $?"
+          netsh wfp show filters file=wfp.xml > /dev/null; echo "filters now: $(tr -d '\000' < wfp.xml | grep -c 'optine Secure Mode')"
+          /c/optine.exe sandbox-setup; echo "code $?"
+          netsh wfp show filters file=wfp.xml > /dev/null; echo "filters again: $(tr -d '\000' < wfp.xml | grep -c 'optine Secure Mode')"
+      - name: Without administrator rights
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          go test -c -o D:\sb.test.exe ./internal/harnessSandbox
+          Set-Content D:\run.cmd "@echo off`r`ncd /d $pwd\internal\harnessSandbox`r`nwhoami /groups | findstr /i `"Administrators Label`" > D:\low.txt`r`nD:\sb.test.exe -test.v -test.timeout 10m >> D:\low.txt 2>&1`r`necho done > D:\done.txt"
+          runas /trustlevel:0x20000 "cmd /c D:\run.cmd"
+          for ($i = 0; $i -lt 700 -and -not (Test-Path D:\done.txt); $i++) { Start-Sleep 1 }
+          Get-Content D:\low.txt -TotalCount 6
+          $l = Get-Content D:\low.txt
+          "PASSED $(($l | Select-String '^--- PASS').Count) FAILED $(($l | Select-String '^--- FAIL').Count) SKIPPED $(($l | Select-String '^--- SKIP').Count)"
+          $l | Select-String -NotMatch '^=== |^--- PASS|^    --- PASS' | Select-Object -First 200 | ForEach-Object { $s = "$_"; $s.Substring(0, [Math]::Min(700, $s.Length)) }
+          if ($l | Select-String '^--- FAIL') { exit 1 }

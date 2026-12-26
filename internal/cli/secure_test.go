@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,14 +17,15 @@ import (
 	"github.com/shtmthw/optine/internal/harnessSandbox"
 	"github.com/shtmthw/optine/internal/harnessSession"
 	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/platform"
 	"github.com/shtmthw/optine/internal/slashCommands"
 	"github.com/shtmthw/optine/internal/tui"
 )
 
 // In a Secure Mode test this binary is the sandbox's network relay.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == harnessProxy.RelayArg {
-		os.Exit(harnessProxy.Relay(os.Args[2:]))
+	if code, ok := harnessSandbox.RunHelper(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 	os.Exit(m.Run())
 }
@@ -40,6 +42,9 @@ func secureConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := harnessSandbox.Check(); err != nil {
+		if os.Getenv("OPTINE_REQUIRE_SECURE") != "" {
+			t.Fatal(err)
+		}
 		t.Skipf("secure mode unavailable here: %v", err)
 	}
 }
@@ -307,7 +312,11 @@ func readWS(sess *harnessSession.Session, name string) string {
 func TestReviewShowsSummaryAndDiffs(t *testing.T) {
 	rs := captureReview(t)
 	sess, sb := secureSession(t, map[string]string{"a.txt": "base\n"})
-	sandboxRun(t, sb, "echo agent > a.txt && echo new > n.sh && chmod +x n.sh")
+	risky := "n.sh"
+	if platform.BackslashPaths { // no executable bit there
+		risky = "setup.py"
+	}
+	sandboxRun(t, sb, "echo agent > a.txt && echo new > "+risky+" && chmod +x "+risky)
 
 	runReview(context.Background(), sess, answers("e", "s", "s"))
 
@@ -326,10 +335,10 @@ func TestReviewShowsSummaryAndDiffs(t *testing.T) {
 	}
 	var flagged bool
 	for _, b := range *blocks {
-		flagged = flagged || (b.Title == "n.sh" && b.Risk != "")
+		flagged = flagged || (b.Title == risky && b.Risk != "")
 	}
 	if !flagged {
-		t.Fatalf("the new executable should be flagged: %+v", *blocks)
+		t.Fatalf("the new program should be flagged: %+v", *blocks)
 	}
 	if got := rowKinds(rs.left(t)); got != "" {
 		t.Fatalf("skipping changes nothing, so nothing should be left: %s", got)
@@ -455,6 +464,48 @@ func TestRewindAcrossSecureModeStart(t *testing.T) {
 	}
 	if !sess.Secure || sess.SecureFrom != 2 {
 		t.Fatalf("Secure Mode stays on and starts at the next message: secure=%v from=%d", sess.Secure, sess.SecureFrom)
+	}
+}
+
+// On Windows /sandb offers the setup the computer needs first. Nothing is set
+// up, and Secure Mode stays off, unless the user picks it.
+func TestSandbOffersSetup(t *testing.T) {
+	oldPick, oldEnable, oldSetup := pickOption, enableSandbox, setUpComputer
+	t.Cleanup(func() { pickOption, enableSandbox, setUpComputer = oldPick, oldEnable, oldSetup })
+
+	for name, tc := range map[string]struct {
+		pick    string
+		picked  bool
+		fails   bool
+		setups  int
+		enables int
+	}{
+		"cancelled":    {"", false, false, 0, 1},
+		"not now":      {"no", true, false, 0, 1},
+		"set up":       {"yes", true, false, 1, 2},
+		"setup failed": {"yes", true, true, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setups, enables := 0, 0
+			pickOption = func(string, []tui.EffortChoice) (string, bool) { return tc.pick, tc.picked }
+			enableSandbox = func(string, string) (*harnessSandbox.Sandbox, error) {
+				enables++
+				return nil, fmt.Errorf("unavailable: %w", harnessSandbox.ErrNeedsSetup)
+			}
+			setUpComputer = func() error {
+				setups++
+				if tc.fails {
+					return errors.New("the administrator prompt was declined")
+				}
+				return nil
+			}
+
+			sess := &harnessSession.Session{UID: "sess-setup", Directory: t.TempDir()}
+			runSandb(sess)
+			if sess.Secure || setups != tc.setups || enables != tc.enables {
+				t.Fatalf("secure=%v, %d setups, %d tries; want off, %d and %d", sess.Secure, setups, enables, tc.setups, tc.enables)
+			}
+		})
 	}
 }
 

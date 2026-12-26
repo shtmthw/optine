@@ -76,6 +76,8 @@ const (
 	SandboxesDirName = "sandboxes"
 	// SandboxConfigName lists the extra read-only paths the sandbox mounts.
 	SandboxConfigName = "sandbox.json"
+	// SandboxAccountName holds what the Secure Mode setup made on Windows.
+	SandboxAccountName = "windows-sandbox.json"
 )
 
 // ConfigSubdir is <config dir>/name, or "" when the config dir never resolved.
@@ -89,10 +91,10 @@ func ConfigSubdir(name string) string {
 
 // IsProtected reports whether the resolved path p is optine state the agent
 // may not write: the network allowlists, the Secure Mode staging dirs and the
-// sandbox's read-only path list. Writes there are denied outright, in Casual
+// sandbox's settings. Writes there are denied outright, in Casual
 // and Secure Mode alike.
 func IsProtected(p string) bool {
-	for _, name := range []string{NetworkDirName, SandboxesDirName, SandboxConfigName} {
+	for _, name := range []string{NetworkDirName, SandboxesDirName, SandboxConfigName, SandboxAccountName} {
 		dir := ConfigSubdir(name)
 		if dir == "" {
 			continue

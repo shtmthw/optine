@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/shtmthw/optine/internal/harnessSandbox"
 )
 
 // The end-to-end test builds optine, starts it in a real terminal (a pty, or
@@ -26,6 +28,13 @@ import (
 // does: start on a local model, send a request, answer the approval prompts,
 // undo and redo the changes, quit and resume. Only the model is a stand-in, an
 // Ollama server that asks for a fixed list of tool calls.
+
+func TestMain(m *testing.M) {
+	if code, ok := harnessSandbox.RunHelper(os.Args[1:]); ok {
+		os.Exit(code)
+	}
+	os.Exit(m.Run())
+}
 
 const e2eModel = "standin:latest"
 
@@ -58,19 +67,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Skip("builds and runs the whole program")
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:11434")
-	if err != nil {
-		t.Skipf("Ollama's port is taken, so the stand-in model cannot run: %v", err)
-	}
-
-	bin := filepath.Join(t.TempDir(), "optine")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
-
+	bin := build(t)
 	home, ws, outside := t.TempDir(), t.TempDir(), t.TempDir()
 	eol := "\n"
 	if runtime.GOOS == "windows" {
@@ -110,10 +107,7 @@ func TestEndToEnd(t *testing.T) {
 		{tool: "bash", args: map[string]any{"command": "echo $(whoami)"}, result: `^denied: `},
 	}
 
-	model := newStandIn(steps)
-	srv := &http.Server{Handler: model}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	model := serveModel(t, steps)
 
 	// First run: a new session.
 	tty := start(t, bin, ws, home)
@@ -125,32 +119,8 @@ func TestEndToEnd(t *testing.T) {
 	tty.send("\r")
 	tty.expect("esctwicetointerrupt")
 	tty.send("please change the notes\r")
-	for _, s := range steps {
-		if s.answer != "" {
-			// The buttons on screen can still be the last question's.
-			tty.expect(s.about)
-			tty.expect(`\[y\]once`)
-			tty.send(s.answer + "\r")
-		}
-		if s.network != "" {
-			tty.expect(s.network)
-			tty.expect(`\[y\]once`)
-			tty.send("y\r")
-		}
-	}
-	tty.expect("ALL-STEPS-DONE")
-
-	for i, got := range model.results() {
-		if !regexp.MustCompile(steps[i].result).MatchString(got) {
-			t.Errorf("step %d, %s %v:\ngot  %q\nwant %s", i+1, steps[i].tool, steps[i].args, got, steps[i].result)
-		}
-		if strings.Contains(got, "hunter2") || strings.Contains(got, "outside-secret") {
-			t.Errorf("step %d leaked a file it may not read: %q", i+1, got)
-		}
-	}
-	if n := len(model.results()); n != len(steps) {
-		t.Fatalf("%d of %d tool calls came back", n, len(steps))
-	}
+	tty.follow(steps)
+	model.check(t, steps)
 
 	edited := "ALPHA" + eol + "BETA" + eol + "extra" + eol + "gamma" + eol
 	files := map[string]string{
@@ -180,6 +150,20 @@ func TestEndToEnd(t *testing.T) {
 	tty.quit()
 
 	checkAudit(t, home)
+}
+
+// build compiles optine and returns the program.
+func build(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "optine")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	return bin
 }
 
 func write(t *testing.T, path, content string) {
@@ -327,6 +311,25 @@ func (s *screen) expect(want string) {
 	}
 }
 
+// follow answers optine's questions about steps, until the last one is done.
+func (s *screen) follow(steps []step) {
+	s.t.Helper()
+	for _, st := range steps {
+		if st.answer != "" {
+			// The buttons on screen can still be the last question's.
+			s.expect(st.about)
+			s.expect(`\[y\]once`)
+			s.send(st.answer + "\r")
+		}
+		if st.network != "" {
+			s.expect(st.network)
+			s.expect(`\[y\]once`)
+			s.send("y\r")
+		}
+	}
+	s.expect("ALL-STEPS-DONE")
+}
+
 func (s *screen) quit() {
 	s.t.Helper()
 	s.send("/quit\r")
@@ -339,14 +342,19 @@ func (s *screen) quit() {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			s.t.Fatalf("/quit: %v\n%s", err, s.text())
+	for range 30 {
+		select {
+		case err := <-done:
+			if err != nil {
+				s.t.Fatalf("/quit: %v\n%s", err, s.text())
+			}
+			return
+		case <-time.After(time.Second):
+			// Enter does nothing while the last command is still finishing.
+			_, _ = io.WriteString(s.term.in, "\r")
 		}
-	case <-time.After(30 * time.Second):
-		s.t.Fatalf("/quit did not end optine:\n%s", s.text())
 	}
+	s.t.Fatalf("/quit did not end optine:\n%s", s.text())
 }
 
 // standIn answers like an Ollama server with one model that supports tools.
@@ -357,7 +365,38 @@ type standIn struct {
 	got []string // the result of each step's tool call
 }
 
-func newStandIn(steps []step) *standIn { return &standIn{steps: steps} }
+// serveModel runs the stand-in at Ollama's address, or skips the test when
+// that is taken.
+func serveModel(t *testing.T, steps []step) *standIn {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:11434")
+	if err != nil {
+		t.Skipf("Ollama's port is taken, so the stand-in model cannot run: %v", err)
+	}
+	model := &standIn{steps: steps}
+	srv := &http.Server{Handler: model}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	return model
+}
+
+// check compares what came back for every step.
+func (s *standIn) check(t *testing.T, steps []step) {
+	t.Helper()
+	results := s.results()
+	for i, got := range results {
+		if !regexp.MustCompile(steps[i].result).MatchString(got) {
+			t.Errorf("step %d, %s %v:\ngot  %q\nwant %s", i+1, steps[i].tool, steps[i].args, got, steps[i].result)
+		}
+		if strings.Contains(got, "hunter2") || strings.Contains(got, "outside-secret") {
+			t.Errorf("step %d leaked a file it may not read: %q", i+1, got)
+		}
+	}
+	if len(results) != len(steps) {
+		t.Fatalf("%d of %d tool calls came back", len(results), len(steps))
+	}
+}
 
 func (s *standIn) results() []string {
 	s.mu.Lock()

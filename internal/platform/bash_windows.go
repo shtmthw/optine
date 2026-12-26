@@ -22,7 +22,7 @@ const commandVar = "OPTINE_COMMAND"
 // it), so bash could run something other than what was classified. A variable
 // arrives unchanged.
 func BashCommand(command string) (argv, env []string, err error) {
-	root, err := gitRoot()
+	root, err := GitRoot()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,10 +59,10 @@ func SystemEnv() []string {
 	return env
 }
 
-// gitRoot is the Git for Windows folder, whose bash runs the commands. A
+// GitRoot is the Git for Windows folder, whose bash runs the commands. A
 // "bash" found on PATH is not used: it is usually the one in System32, which
 // runs commands inside WSL, on another filesystem.
-var gitRoot = sync.OnceValues(findGitRoot)
+var GitRoot = sync.OnceValues(findGitRoot)
 
 func findGitRoot() (string, error) {
 	var candidates []string

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 func mustRun(t *testing.T, sb *Sandbox, command string) {
@@ -122,7 +124,7 @@ func TestMergeAcceptRejectAndKeep(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 
-	if fi, err := os.Stat(filepath.Join(ws, "new.sh")); err != nil || fi.Mode().Perm()&0o111 == 0 {
+	if fi, err := os.Stat(filepath.Join(ws, "new.sh")); err != nil || fi.Mode().Perm()&0o111 == 0 && !platform.BackslashPaths {
 		t.Fatalf("new.sh should be merged executable: %v %v", fi, err)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "keep.txt")); !os.IsNotExist(err) {
@@ -152,25 +154,29 @@ func TestRiskyChangesAreFlagged(t *testing.T) {
 		"echo '{}' > package.json",
 		"echo 'on: push' > .github/workflows/ci.yml",
 		"echo 'export X=1' > .envrc",
-		"chmod +x tool.sh",
-		"ln -s /etc/passwd passwd",
 		"echo plain > plain.txt",
 	}, " && "))
+	if !platform.BackslashPaths { // Windows has no executable bit, and Git Bash copies instead of linking
+		mustRun(t, sb, "chmod +x tool.sh && ln -s /etc/passwd passwd")
+	}
 
 	items := review(t, sb)
-	for _, title := range []string{".git/hooks/pre-commit", ".git/config", "Makefile", "package.json", ".github/workflows/ci.yml", ".envrc", "tool.sh", "passwd"} {
+	for _, title := range []string{".git/hooks/pre-commit", ".git/config", "Makefile", "package.json", ".github/workflows/ci.yml", ".envrc"} {
 		if find(t, items, title).Risky() == "" {
 			t.Errorf("%s should be flagged as risky", title)
 		}
 	}
-	if !find(t, items, "passwd").Changes[0].Escapes {
-		t.Error("a symlink to /etc/passwd points outside the workspace")
-	}
-	if find(t, items, "tool.sh").Changes[0].Kind != ModeOnly {
-		t.Error("chmod alone is a mode change")
-	}
 	if r := find(t, items, "plain.txt").Risky(); r != "" {
 		t.Errorf("plain.txt flagged: %s", r)
+	}
+	if platform.BackslashPaths {
+		return
+	}
+	if link := find(t, items, "passwd"); link.Risky() == "" || !link.Changes[0].Escapes {
+		t.Error("a symlink to /etc/passwd points outside the workspace")
+	}
+	if tool := find(t, items, "tool.sh"); tool.Risky() == "" || tool.Changes[0].Kind != ModeOnly {
+		t.Error("chmod alone is a mode change, and an executable bit is risky")
 	}
 }
 
