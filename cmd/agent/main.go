@@ -5,13 +5,12 @@ import (
 	"os"
 
 	"github.com/shtmthw/optine/internal/cli"
-	"github.com/shtmthw/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/harnessSandbox"
 )
 
 func main() {
-	// Inside a Secure Mode sandbox this binary is the network relay.
-	if len(os.Args) > 1 && os.Args[1] == harnessProxy.RelayArg {
-		os.Exit(harnessProxy.Relay(os.Args[2:]))
+	if code, ok := harnessSandbox.RunHelper(os.Args[1:]); ok {
+		os.Exit(code)
 	}
 
 	cli.Start(bufio.NewReader(os.Stdin))

@@ -11,6 +11,7 @@ import (
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSandbox"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // secureWorkspace enables Secure Mode over a fresh workspace holding files,
@@ -22,6 +23,9 @@ func secureWorkspace(t *testing.T, files map[string]string) (*harnessSandbox.San
 		t.Fatal(err)
 	}
 	if _, _, err := harnessSandbox.Check(); err != nil {
+		if os.Getenv("OPTINE_REQUIRE_SECURE") != "" {
+			t.Fatal(err)
+		}
 		t.Skipf("secure mode unavailable here: %v", err)
 	}
 
@@ -114,7 +118,7 @@ func TestSecureEditCopiesUp(t *testing.T) {
 	}
 	staged := filepath.Join(sb.Upper, "run.sh")
 	fi, err := os.Stat(staged)
-	if err != nil || fi.Mode().Perm() != 0o755 {
+	if err != nil || !platform.BackslashPaths && fi.Mode().Perm() != 0o755 {
 		t.Fatalf("copy-up should keep the mode: %v %v", fi, err)
 	}
 	if data, _ := os.ReadFile(staged); string(data) != "echo new\n" {
@@ -136,6 +140,34 @@ func TestSecureEditCopiesUp(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(staged); string(data) != "echo newer\n" {
 		t.Fatalf("staged copy after second edit = %q", data)
+	}
+}
+
+// A workspace opened through a link is the workspace, and a link in it is
+// still not followed.
+func TestSecureWorkspaceByAnotherName(t *testing.T) {
+	sb, ws := secureWorkspace(t, map[string]string{"a.txt": "old\n", "d/b.txt": "b\n"})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := platform.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.Symlink(filepath.Join(sb.Root, "d"), filepath.Join(sb.Upper, "inner")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := dispatch(t, "edit_file", map[string]any{"path": filepath.Join(link, "a.txt"), "old_string": "old", "new_string": "new"}); err != nil {
+		t.Fatalf("edit_file: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(sb.Upper, "a.txt")); string(data) != "new\n" {
+		t.Errorf("staged a.txt = %q", data)
+	}
+	if out, err := dispatch(t, "read_file", map[string]any{"path": filepath.Join(link, "a.txt")}); err != nil || !strings.Contains(out, "new") {
+		t.Errorf("read_file = %q, %v", out, err)
+	}
+	for _, tool := range []string{"read_file", "edit_file"} {
+		if _, err := dispatch(t, tool, map[string]any{"path": filepath.Join(link, "inner", "b.txt"), "old_string": "b", "new_string": "c"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Errorf("%s through a link in the workspace: %v", tool, err)
+		}
 	}
 }
 
@@ -166,14 +198,21 @@ func TestSecureFileToolsStayInTheSandbox(t *testing.T) {
 		t.Fatalf("read_file outside what the sandbox mounts must be refused, got %v", err)
 	}
 
-	// A link the agent made in the sandbox is not followed.
-	if out, code := sb.Exec(context.Background(), "ln -s "+secret+" link.txt", 10*time.Second); code != 0 {
+	// A link the agent made in the sandbox is not followed. Windows lets it
+	// make none, so one is staged for it.
+	link := "link.txt"
+	if platform.BackslashPaths {
+		link = filepath.Join("link", "secret.txt")
+		if err := platform.Symlink(outside, filepath.Join(sb.Upper, "link")); err != nil {
+			t.Fatal(err)
+		}
+	} else if out, code := sb.Exec(context.Background(), "ln -s "+secret+" link.txt", 10*time.Second); code != 0 {
 		t.Fatalf("ln: %s", out)
 	}
-	if _, err := dispatch(t, "read_file", map[string]any{"path": filepath.Join(ws, "link.txt")}); err == nil || !strings.Contains(err.Error(), "symlink") {
+	if _, err := dispatch(t, "read_file", map[string]any{"path": filepath.Join(ws, link)}); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("read_file through a staged symlink must be refused, got %v", err)
 	}
-	if _, err := dispatch(t, "edit_file", map[string]any{"path": filepath.Join(ws, "link.txt"), "old_string": "secret", "new_string": "x"}); err == nil {
+	if _, err := dispatch(t, "edit_file", map[string]any{"path": filepath.Join(ws, link), "old_string": "secret", "new_string": "x"}); err == nil {
 		t.Fatal("edit_file through a staged symlink must be refused")
 	}
 	if data, _ := os.ReadFile(secret); string(data) != "secret\n" {

@@ -127,7 +127,7 @@ func fromBash(p string) (string, error) {
 		return filepath.Join(os.TempDir(), rest), nil
 	}
 
-	root, err := gitRoot()
+	root, err := GitRoot()
 	if err != nil {
 		return "", fmt.Errorf("%q: %w", p, err)
 	}
@@ -145,7 +145,7 @@ func toBash(dir string) (string, error) {
 			return path.Join("/tmp", filepath.ToSlash(rel)), nil
 		}
 	}
-	if root, err := gitRoot(); err == nil {
+	if root, err := GitRoot(); err == nil {
 		if rel, ok := inside(root, dir); ok {
 			return path.Join("/", filepath.ToSlash(rel)), nil
 		}

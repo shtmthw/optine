@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Secure Mode rules for read_file, write_file and edit_file, so the tools are
@@ -26,7 +28,7 @@ func (sb *Sandbox) CheckRead(modelPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := sb.noLinks(abs); err != nil {
+	if err := sb.noLinks(sb.fromRoot(abs)); err != nil {
 		return fmt.Errorf("read_file %q: %w", modelPath, err)
 	}
 
@@ -48,6 +50,7 @@ func (sb *Sandbox) CheckWrite(tool, modelPath string) error {
 	if err != nil {
 		return err
 	}
+	abs = sb.fromRoot(abs)
 	if rel, ok := insideRel(sb.Root, abs); !ok || rel == "." {
 		return fmt.Errorf("%s %q: Secure Mode writes only inside the workspace %s; the change is staged for your review", tool, modelPath, sb.Root)
 	}
@@ -56,6 +59,27 @@ func (sb *Sandbox) CheckWrite(tool, modelPath string) error {
 	}
 
 	return nil
+}
+
+// fromRoot writes abs as a path below Root when it leads into the workspace by
+// another name: optine can have been started through a link to it, or on
+// Windows through a short 8.3 name. Links below that are left alone.
+func (sb *Sandbox) fromRoot(abs string) string {
+	if harnessPermissions.InsideRoot(sb.Root, abs) {
+		return abs
+	}
+
+	dir, rest := splitVolume(abs)
+	for i, part := range rest {
+		dir = filepath.Join(dir, part)
+		if real, err := platform.EvalSymlinks(dir); err != nil {
+			return abs
+		} else if real == sb.Root {
+			return filepath.Join(append([]string{sb.Root}, rest[i+1:]...)...)
+		}
+	}
+
+	return abs
 }
 
 // Read runs fn on the host file holding realPath, a resolved path the read
@@ -102,7 +126,7 @@ func (sb *Sandbox) Stage(realPath string, copyUp bool, fn func(staged, lock stri
 		if copied, err = sb.copyUp(realPath, staged); err != nil {
 			return "", err
 		}
-	} else if fi, err := os.Lstat(staged); err == nil && isWhiteout(fi) {
+	} else if fi, err := os.Lstat(staged); err == nil && isWhiteout(staged, fi) {
 		if err := os.Remove(staged); err != nil {
 			return "", err
 		}
@@ -146,14 +170,18 @@ func (sb *Sandbox) stageParents(rel string) error {
 				return fmt.Errorf("%s is not a directory", filepath.Join(sb.Root, sub))
 			}
 			if host != b {
-				if err := os.Mkdir(b, fi.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrExist) {
+				err := inWritable(filepath.Dir(b), func() error { return os.Mkdir(b, fi.Mode().Perm()) })
+				if err != nil && !errors.Is(err, fs.ErrExist) {
 					return err
 				}
 			}
 
+		case errors.Is(err, syscall.ENOTDIR): // on Windows also an ErrNotExist
+			return fmt.Errorf("%s: %w", filepath.Join(sb.Root, sub), err)
+
 		case errors.Is(err, fs.ErrNotExist):
 			whiteout := false
-			if fi, err := os.Lstat(b); err == nil && isWhiteout(fi) {
+			if fi, err := os.Lstat(b); err == nil && isWhiteout(b, fi) {
 				if err := os.Remove(b); err != nil {
 					return err
 				}
@@ -239,7 +267,7 @@ func (sb *Sandbox) noLinks(abs string) error {
 		if err != nil {
 			return nil // missing from here on, nothing to follow
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		if sb.isLink(cur, fi) {
 			return fmt.Errorf("%s is a symlink; Secure Mode file tools do not follow links, use bash (it runs in the sandbox) to work through it", cur)
 		}
 	}
@@ -257,9 +285,9 @@ func (sb *Sandbox) readable(p string) bool {
 	}
 
 	var roots []string
-	for _, d := range append(append([]string{}, systemDirs...), etcEntries...) {
+	for _, d := range systemPaths() {
 		roots = append(roots, d)
-		if real, err := filepath.EvalSymlinks(d); err == nil {
+		if real, err := platform.EvalSymlinks(d); err == nil {
 			roots = append(roots, real)
 		}
 	}
@@ -272,4 +300,120 @@ func (sb *Sandbox) readable(p string) bool {
 	}
 
 	return false
+}
+
+// The functions below stage one change in B the way overlayfs would when
+// sandboxed bash makes it. The caller holds sb.mu.
+
+// stageDeletion makes the view have nothing at rel.
+func (sb *Sandbox) stageDeletion(rel string) error {
+	b := filepath.Join(sb.Upper, rel)
+	if _, err := os.Lstat(b); err == nil {
+		if err := inWritable(filepath.Dir(b), func() error { return removeTree(b) }); err != nil {
+			return err
+		}
+	}
+	if _, err := sb.FS().(view).hostPath(filepath.Join(sb.Root, rel)); err != nil {
+		return nil // the workspace has nothing there to hide
+	}
+	if err := sb.stageParents(rel); err != nil {
+		return err
+	}
+
+	return inWritable(filepath.Dir(b), func() error { return makeWhiteout(b) })
+}
+
+// stageDir makes rel a directory with mode perm. was says that the view
+// already had a directory there; a new one hides what the workspace has under
+// that name.
+func (sb *Sandbox) stageDir(rel string, perm fs.FileMode, was bool) error {
+	if err := sb.stageParents(rel); err != nil {
+		return err
+	}
+	b := filepath.Join(sb.Upper, rel)
+
+	return inWritable(filepath.Dir(b), func() error {
+		fi, err := os.Lstat(b)
+		if err == nil && !fi.IsDir() {
+			if err := os.Remove(b); err != nil {
+				return err
+			}
+			err = fs.ErrNotExist
+		}
+		if err != nil {
+			if err := os.Mkdir(b, 0o700); err != nil {
+				return err
+			}
+			if ai, err := sb.lstatA(rel); err == nil && ai.IsDir() && !was {
+				if err := setOpaque(b); err != nil {
+					return err
+				}
+			}
+		}
+
+		return os.Chmod(b, perm)
+	})
+}
+
+// stageLink makes rel a link to target.
+func (sb *Sandbox) stageLink(rel, target string) error {
+	return sb.stageNew(rel, func(b string) error { return platform.Symlink(target, b) })
+}
+
+// stageFile makes rel a file with the bytes of src, and the mode and time of
+// fi.
+func (sb *Sandbox) stageFile(rel string, src io.Reader, fi fs.FileInfo) error {
+	return sb.stageNew(rel, func(b string) error {
+		f, err := os.OpenFile(b, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, src); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		if err := os.Chtimes(b, fi.ModTime(), fi.ModTime()); err != nil {
+			return err
+		}
+
+		return os.Chmod(b, mode(fi))
+	})
+}
+
+// stageNew has create make rel in B, in place of what B has there.
+func (sb *Sandbox) stageNew(rel string, create func(b string) error) error {
+	if err := sb.stageParents(rel); err != nil {
+		return err
+	}
+	b := filepath.Join(sb.Upper, rel)
+
+	return inWritable(filepath.Dir(b), func() error {
+		if _, err := os.Lstat(b); err == nil {
+			if err := removeTree(b); err != nil {
+				return err
+			}
+		}
+
+		return create(b)
+	})
+}
+
+// inWritable runs fn, which changes entries of the directory dir of B, with
+// dir writable. A staged directory has the mode the agent gave it.
+func inWritable(dir string, fn func() error) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o300 != 0o300 {
+		if err := os.Chmod(dir, fi.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+		defer func() { _ = os.Chmod(dir, mode(fi)) }()
+	}
+
+	return fn()
 }

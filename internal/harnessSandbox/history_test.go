@@ -155,7 +155,8 @@ func TestRevertNeverOverwritesUserEdits(t *testing.T) {
 // recreates them so the sandbox sees exactly the same tree.
 func TestStagedSnapshotKeepsOverlayMetadata(t *testing.T) {
 	sb, _ := newSandbox(t, map[string]string{"gone.txt": "g\n", "d/old.txt": "o\n"})
-	mustRun(t, sb, "rm gone.txt && rm -r d && mkdir d && echo new > d/new.txt && echo x > x.txt")
+	mustRun(t, sb, "rm gone.txt && rm -r d")
+	mustRun(t, sb, "mkdir d && echo new > d/new.txt && echo x > x.txt")
 	before, _ := run(t, sb, "ls -R")
 	snap(t, sb, 3)
 
@@ -165,7 +166,7 @@ func TestStagedSnapshotKeepsOverlayMetadata(t *testing.T) {
 	}
 
 	fi, err := os.Lstat(filepath.Join(sb.Upper, "gone.txt"))
-	if err != nil || !isWhiteout(fi) {
+	if err != nil || !isWhiteout(filepath.Join(sb.Upper, "gone.txt"), fi) {
 		t.Fatalf("gone.txt should be a whiteout again: %v %v", fi, err)
 	}
 	if !isOpaque(filepath.Join(sb.Upper, "d")) {

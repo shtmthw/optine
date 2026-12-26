@@ -3,7 +3,9 @@
 package platform
 
 import (
+	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"syscall"
 )
@@ -36,3 +38,20 @@ func LinkCount(_ string, fi fs.FileInfo) (uint64, bool) {
 
 	return uint64(st.Nlink), true
 }
+
+// Symlink makes path a link to target.
+func Symlink(target, path string) error { return os.Symlink(target, path) }
+
+// NotEmpty reports whether err is a directory's refusal to be removed while
+// it holds entries.
+func NotEmpty(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST)
+}
+
+// Unavailable reports whether err means that a file cannot be opened or made
+// for a reason only Windows has.
+func Unavailable(error) bool { return false }
+
+// OpenNoWait opens a file for reading without waiting for a writer when it
+// turns out to be a fifo.
+const OpenNoWait = os.O_RDONLY | syscall.O_NONBLOCK

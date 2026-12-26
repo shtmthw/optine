@@ -19,6 +19,7 @@ import (
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Change kinds.
@@ -113,7 +114,7 @@ func (sb *Sandbox) scan() (changes []Change, unchanged int, err error) {
 		inA := aerr == nil
 
 		switch {
-		case isWhiteout(bi):
+		case isWhiteout(p, bi):
 			if !inA {
 				unchanged++
 				return nil
@@ -583,10 +584,10 @@ func (e entry) key() string {
 // hashed, and stored in store/objects when store is set.
 func describe(p string, fi fs.FileInfo, store string) (entry, error) {
 	switch {
-	case isWhiteout(fi):
+	case isWhiteout(p, fi):
 		return entry{Kind: "whiteout"}, nil
 
-	case fi.Mode()&fs.ModeSymlink != 0:
+	case platform.IsLink(p, fi):
 		target, err := os.Readlink(p)
 		return entry{Kind: "symlink", Target: target}, err
 

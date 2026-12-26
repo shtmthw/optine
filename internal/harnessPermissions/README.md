@@ -137,5 +137,5 @@ exit code, then a Secure Mode merge from the same demo:
 
 In Casual Mode, bash safety rests on the classifier and your answers. Once
 you allow a program to run, it can do anything your user can do. Use
-[Secure Mode](../harnessSandbox/README.md) (Linux) to run untrusted work
-inside a sandbox.
+[Secure Mode](../harnessSandbox/README.md) to run untrusted work inside a
+sandbox.
