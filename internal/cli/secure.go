@@ -32,6 +32,11 @@ var (
 	showReview     = tui.ShowReview
 	updateReview   = tui.UpdateReview
 	removeReview   = tui.RemoveReview
+
+	// enableSandbox and setUpComputer are variables so tests can stand in for
+	// a computer without the setup Windows needs.
+	enableSandbox = harnessSandbox.Enable
+	setUpComputer = harnessSandbox.Setup
 )
 
 // reviewRuns numbers the review screens, so the blocks of each one have
@@ -130,7 +135,10 @@ func runSandb(sess *harnessSession.Session) {
 		return
 	}
 
-	sb, err := harnessSandbox.Enable(sess.UID, sess.Directory)
+	sb, err := enableSandbox(sess.UID, sess.Directory)
+	if errors.Is(err, harnessSandbox.ErrNeedsSetup) && offerSetup() {
+		sb, err = enableSandbox(sess.UID, sess.Directory)
+	}
 	if err != nil {
 		log.Printf("Secure Mode was not turned on, and bash still runs as before: %v", err)
 		return
@@ -138,12 +146,32 @@ func runSandb(sess *harnessSession.Session) {
 
 	sess.Secure = true
 	sess.SecureFrom = sess.TotalUserMessages + 1
-	tellModel(sess, "Secure Mode is now on. Your bash commands run in a sandbox: the workspace is read-only to them and every change you make (with bash, write_file or edit_file) is staged outside it, layered over the workspace so you see your own changes. The user reviews each staged change and decides whether it reaches their files. Home is not mounted. Network access goes only through an HTTP proxy that asks the user per domain; tools that ignore HTTP proxy settings (plain ssh, raw sockets, most database drivers) cannot connect.")
+	tellModel(sess, "Secure Mode is now on. Your bash commands run in a sandbox: the workspace is read-only to them and every change you make (with bash, write_file or edit_file) is staged outside it, layered over the workspace so you see your own changes. The user reviews each staged change and decides whether it reaches their files. Home is not mounted. Network access goes only through an HTTP proxy that asks the user per domain; tools that ignore HTTP proxy settings (plain ssh, raw sockets, most database drivers) cannot connect."+sb.Notes())
 
 	notifyCommands(sessionCommands(sess))
 	setSecure(sb.Count())
 
 	log.Printf("Secure Mode is on (%s). bash now runs in a sandbox: %s is read-only to it, its changes are staged for you to /review and /merge, home is not mounted, and its network goes only through optine's proxy, which asks you per domain. It stays on for this session.", sb.Version, sb.Root)
+}
+
+// offerSetup asks whether to prepare this computer for Secure Mode, which
+// Windows needs once, and does it. It reports whether that worked.
+func offerSetup() bool {
+	log.Println("Secure Mode needs a one-time setup on Windows: a local account without rights that bash will run as, firewall rules that let it reach only optine's proxy, and a folder for it in ProgramData. Windows will ask for administrator rights. `optine sandbox-remove` takes all of it away again.")
+	picked, ok := pickOption("Set up Secure Mode on this computer? (↑/↓, Enter, Esc):", []tui.EffortChoice{
+		{Level: "no", Label: "Not now"},
+		{Level: "yes", Label: "Set it up (asks for administrator rights)"},
+	})
+	if !ok || picked != "yes" {
+		return false
+	}
+	if err := setUpComputer(); err != nil {
+		log.Printf("The setup did not finish: %v", err)
+		return false
+	}
+	log.Println("The setup is done.")
+
+	return true
 }
 
 // activeSandbox is sess's running sandbox, or nil with a message.

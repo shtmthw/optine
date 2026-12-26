@@ -23,7 +23,7 @@ flowchart TD
     DISP --> PERM[harnessPermissions: classify, policy, audit]
     PERM -- needs a human --> APPR[approval → tui buttons]
     PERM -- allowed --> TOOLS[harnessTools: run the tool]
-    TOOLS -- Secure Mode --> SBX[harnessSandbox: bubblewrap + staging]
+    TOOLS -- Secure Mode --> SBX[harnessSandbox: sandbox + staging]
     SBX -. network .-> PROXY[harnessProxy]
     TOOLS -. Casual Mode network .-> PROXY
     TOOLS --> RES[result back to the model]
@@ -32,8 +32,9 @@ flowchart TD
     LOOP --> SNAP2[harnessSnapshotter: snapshot after]
 ```
 
-1. `cmd/agent` starts the launcher (`cli.Start`). Inside a Secure Mode
-   sandbox the same binary is started as the network relay instead.
+1. `cmd/agent` starts the launcher (`cli.Start`). For a Secure Mode sandbox
+   the same binary is started as a helper instead: the network relay on Linux,
+   the setup and the program that starts commands on Windows.
 2. `/local` or `/remote` probes the provider and model, then
    `cli.RunAgentSession` creates or loads a session and hands the terminal to
    `tui.Run`.
@@ -51,7 +52,7 @@ flowchart TD
 
 | Package | What it owns |
 | --- | --- |
-| `cmd/agent` | The entry point: the launcher, or the network relay inside a sandbox |
+| `cmd/agent` | The entry point: the launcher, or a helper for a sandbox |
 | [`cli`](cli/README.md) | The launcher, the provider, model and session pickers, slash commands in a session, compaction, Secure Mode commands |
 | [`tui`](tui/README.md) | The terminal interface, the launcher widgets, the command palette, pickers and the review view |
 | [`harnessCore`](harnessCore/README.md) | The provider agent loops, recovery from malformed replies, keeping requests inside the context window and the tool output limit |
@@ -59,8 +60,8 @@ flowchart TD
 | [`harnessDispatch`](harnessDispatch/dispatch.go) | Routes each tool call to its policy and tool, including the Secure Mode variants |
 | [`harnessPermissions`](harnessPermissions/README.md) | The bash classifier, path policies, approvals, the audit log and optine's config paths |
 | [`harnessTools`](harnessTools/README.md) | Running the five tools |
-| [`harnessSandbox`](harnessSandbox/README.md) | Secure Mode: the platform check, the bubblewrap profile, the staged view, review, merge and staging history |
-| [`harnessProxy`](harnessProxy/README.md) | The network proxy, the per-workspace allow and deny lists, and the relay inside the sandbox |
+| [`harnessSandbox`](harnessSandbox/README.md) | Secure Mode: the platform checks, the sandbox for each system, the staged view, review, merge and staging history |
+| [`harnessProxy`](harnessProxy/README.md) | The network proxy, the per-workspace allow and deny lists, and the relay inside the Linux sandbox |
 | [`harnessSession`](harnessSession/README.md) | Session history, the system prompt cache, persistence, transcripts and rewind |
 | [`harnessSnapshotter`](harnessSnapshotter/README.md) | Git-backed and content-addressed snapshots, revert and redo |
 | [`harnessMemory`](harnessMemory/README.md) | The casual memory notebook |
@@ -86,7 +87,8 @@ Windows. The other pages write the Linux path:
 | `savedToolOutput/<session>/` | Tool output too large to send to the model in full |
 | `gitBasedSnapshots/`, `nonGitBasedSnapshots/` | File snapshots |
 | `sandboxes/<session>/` | Secure Mode staging, caches and history |
-| `sandbox.json` | Toolchain directories mounted into the sandbox |
+| `sandbox.json` | Toolchain directories the sandbox can read, and whether it may use localhost |
+| `windows-sandbox.json` | Windows only: the Secure Mode account, with its password encrypted for you |
 | `network/<id>.json` | Per-workspace network allow and deny lists |
 
 ## Development
@@ -95,7 +97,7 @@ CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs on every
 push and pull request:
 
 1. `gofmt`, `go vet`, `go test`, `go test -race` and `go build`, on Linux,
-   macOS and Windows
+   macOS and Windows, with Secure Mode set up on each
 2. golangci-lint v2.15.0 with govet, staticcheck and unused
    ([`.github/golangci.yml`](../.github/golangci.yml)), once per system
 3. govulncheck
@@ -115,8 +117,13 @@ with a stand-in Ollama server as the model: tool calls, approvals, `/revert`,
 `/redo`, `/quit` and `/resume`. It needs Ollama's port, 11434, and skips when
 Ollama is running.
 
-The Secure Mode tests run real sandboxes and skip where bubblewrap cannot
-run. `TestRandomFlows` checks random sequences of merges, reverts, redos,
+[`TestEndToEndSecureMode`](../cmd/agent/secure_e2e_test.go) does the same for
+`/sandb`, `/review`, `/merge`, `/revert` and `/redo`.
+
+The Secure Mode tests run real sandboxes and skip where the sandbox cannot
+run: on Linux without bubblewrap, on Windows without the setup, which
+`go run ./cmd/agent sandbox-setup` does as administrator. With
+`OPTINE_REQUIRE_SECURE=1` they fail instead. `TestRandomFlows` checks random sequences of merges, reverts, redos,
 rewinds and discards against a model of the expected state. To run it longer:
 
 ```sh

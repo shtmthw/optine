@@ -9,9 +9,9 @@
 ![Status: alpha](https://img.shields.io/badge/status-alpha-7D56F4)
 [![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
-| 5 providers | 2 tool protocols | 5 tools | 2 safety modes | 795 passing tests | 9 direct dependencies |
+| 5 providers | 2 tool protocols | 5 tools | 2 safety modes | 815 passing tests | 9 direct dependencies |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 581 tests + 214 subtests | one Go binary |
+| OpenRouter, OpenAI, Anthropic, Ollama, vLLM | native or JSON envelope | search, read, edit, write, bash | Casual or sandboxed Secure | 597 tests + 218 subtests | one Go binary |
 
 </div>
 
@@ -38,8 +38,8 @@ your files until you have read it.
 | **The provider** | Each is probed its own way: Ollama's model capabilities, a real tool-call smoke test against vLLM, the catalogs of OpenRouter, OpenAI and Anthropic. `/model` in a `/remote` session lists every model your keys can use, in one picker with your local ones. |
 | **The context window** | optine reads each model's real window (Ollama loads the model and reports it). Tool output is budgeted to a quarter of it, about 6 KB on an 8K model and 96 KB on a 128K one. Past three quarters it compacts, and if a provider still says "too long" it shrinks the request and sends it again, up to 8 times per run. |
 | **Reasoning controls** | One `/effort` setting is mapped onto OpenRouter's and OpenAI's `reasoning.effort`, Anthropic's `output_config.effort`, Ollama's `think` or vLLM's `reasoning_effort`, using the levels each model actually accepts, or plain on/off. |
-| **How much you trust the work** | **Casual Mode**: a bash classifier and approvals. **Secure Mode**: a bubblewrap sandbox over a read-only workspace, with every change staged for `/review` and `/merge`. |
-| **The machine** | Linux, macOS and Windows. Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode on Linux, Casual Mode everywhere. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
+| **How much you trust the work** | **Casual Mode**: a bash classifier and approvals. **Secure Mode**: a sandbox that cannot write your workspace, with every change staged for `/review` and `/merge`. |
+| **The machine** | Linux, macOS and Windows. Git-backed snapshots when git is installed, content-addressed ones when it is not. SearXNG or Tavily for search. Secure Mode uses the sandbox each system has: bubblewrap, Seatbelt, or a Windows account of its own. A full TUI in a terminal, plain lines when piped. Layouts fold down on narrow screens. |
 
 ## It earns trust, and shows its work
 
@@ -51,12 +51,16 @@ your files until you have read it.
 - **The audit log is written first.** Each bash decision is recorded before
   the command runs, and if that record cannot be written, the command does
   not run. [How it works](internal/harnessPermissions/README.md#the-audit-log)
-- **The sandbox is attacked in its own tests.** Seven escape tests each
-  start a real bubblewrap sandbox and try a way out: writing outside the
-  workspace, touching optine's own state, reading your home dir, opening a
+- **The sandbox is attacked in its own tests.** Seven escape tests run on
+  every system, each in a real sandbox, and try a way out: writing outside
+  the workspace, touching optine's own state, reading your home dir, opening a
   direct network connection, going through a symlink, outliving the command,
-  and inheriting environment or privileges.
-  [escape_test.go](internal/harnessSandbox/escape_test.go)
+  and inheriting your environment. macOS and Windows have seven more each,
+  such as launching apps through other services, reading another process's
+  environment, or connecting with a token made for it.
+  [escape_test.go](internal/harnessSandbox/escape_test.go) ·
+  [macOS](internal/harnessSandbox/seatbelt_darwin_test.go) ·
+  [Windows](internal/harnessSandbox/winuser_windows_test.go)
 - **Undo is tested as a system, not as a feature.** `TestRandomFlows` runs
   random sequences of merges, reverts, redos, rewinds and discards (6 seeds ×
   45 steps by default) and checks every step against a model of the expected
@@ -74,10 +78,10 @@ your files until you have read it.
   [contextFit_test.go](internal/harnessCore/contextFit_test.go) ·
   [midRunCompact_test.go](internal/harnessCore/midRunCompact_test.go)
 
-On this commit, `go test ./...` runs 581 tests and 214 subtests on Linux, all
+On this commit, `go test ./...` runs 597 tests and 218 subtests on Linux, all
 passing, with Secure Mode's real-sandbox tests and an
 [end-to-end run](cmd/agent/e2e_test.go) of the program in a real terminal
-included. There are 20,496 lines of tests for 23,590 lines of production Go.
+included. There are 22,209 lines of tests for 28,259 lines of production Go.
 CI runs the suite on Linux, macOS and Windows, with and without the race
 detector, and adds golangci-lint (staticcheck, unused) and govulncheck.
 
@@ -127,8 +131,9 @@ vLLM (on `localhost:8000`), then type `/local` and pick the server and the
 model. optine checks whether the model supports tool calling and picks the
 protocol for you.
 
-**In Secure Mode (Linux).** Install bubblewrap 0.10 or newer, start a session
-and type `/sandb`.
+**In Secure Mode.** Start a session and type `/sandb`. Linux needs bubblewrap
+0.10 or newer. Windows needs a one-time setup, which `/sandb` offers to do and
+which asks for administrator rights. macOS needs nothing.
 
 Inside a session, type `/` for the command palette and press `esc` twice to
 interrupt a run. `ctrl+c` goes back to the launcher and `/quit` exits.
@@ -220,7 +225,7 @@ Each part has its own README with the details.
 | [The agent loop](internal/harnessCore/README.md) | Native tool calling and the JSON envelope, turn limits, interrupts, recovery, keeping requests inside the context window |
 | [Tools](internal/harnessTools/README.md) | `web_search`, `read_file`, `edit_file`, `write_file` and `bash` |
 | [Approvals and the safety model](internal/harnessPermissions/README.md) | The bash classifier, approval prompts, directory grants, sensitive paths and the audit log |
-| [Secure Mode](internal/harnessSandbox/README.md) | The bubblewrap sandbox, staging, `/review`, `/merge`, `/discard`, and what it does and does not guarantee |
+| [Secure Mode](internal/harnessSandbox/README.md) | The sandbox on each system, staging, `/review`, `/merge`, `/discard`, and what it does and does not guarantee |
 | [Network proxy](internal/harnessProxy/README.md) | How bash's network traffic is allowed, denied or asked about, in both modes |
 | [Sessions and rewinding](internal/harnessSession/README.md) | Saved sessions, `/resume`, `/new`, system prompts and `/rewind` |
 | [Snapshots and reverting](internal/harnessSnapshotter/README.md) | Snapshots before and after each run, `/revert` and `/redo` |

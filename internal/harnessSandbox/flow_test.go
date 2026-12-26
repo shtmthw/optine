@@ -1,12 +1,13 @@
 package harnessSandbox
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Multi-step flows that try to break merge, revert, redo, rewind and discard
@@ -406,7 +407,7 @@ func TestFlowMergeWaitsForRunningCommand(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sb.Exec(context.Background(), "sleep 1 && echo late > late.txt", 20*time.Second)
+		execute(sb, "sleep 1 && echo late > late.txt", 20*time.Second)
 	}()
 	time.Sleep(200 * time.Millisecond)
 
@@ -426,6 +427,9 @@ func TestFlowMergeWaitsForRunningCommand(t *testing.T) {
 
 // A content and mode change merges both, and revert restores both.
 func TestFlowModeAndContent(t *testing.T) {
+	if platform.BackslashPaths {
+		t.Skip("Windows has no executable bit")
+	}
 	sb, ws := newSandbox(t, map[string]string{"run.sh": "echo old\n"})
 	mustRun(t, sb, "echo new > run.sh && chmod 755 run.sh")
 

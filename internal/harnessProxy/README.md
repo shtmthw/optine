@@ -6,7 +6,7 @@ In both modes, bash's network traffic goes through one proxy built into
 optine. It handles HTTP (absolute URLs) and HTTPS (`CONNECT`), and decides
 each request by host and port. `internal/harnessProxy` holds the proxy, the
 per-workspace allow and deny lists, and the relay that runs inside the
-Secure Mode sandbox.
+Secure Mode sandbox on Linux.
 
 ## How a request is decided
 
@@ -16,8 +16,9 @@ Secure Mode sandbox.
 3. **Anything else:** you are asked while the command runs. With no command
    running to ask for, it is denied.
 
-Names are resolved only after a request is allowed, so the sandbox has no
-DNS to leak data through. A name that resolves to this machine is refused;
+Names are resolved only after a request is allowed, so the sandbox needs no
+DNS that data could leak through (on Windows it can still
+[look names up](../harnessSandbox/README.md#what-it-does-not-guarantee)). A name that resolves to this machine is refused;
 approve `127.0.0.1:port` itself to reach a local server.
 
 ## The prompt
@@ -54,10 +55,12 @@ ignores them goes straight out. `/network` lets you allow every domain until
 optine exits, for installs that reach many hosts; the denylist still applies,
 and the choice is recorded in the audit log.
 
-**In Secure Mode** the sandbox has no network at all. A relay inside it (the
-optine binary started as the relay) listens on `127.0.0.1:3128` and forwards
-to the proxy, and `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` point there.
-The proxy is the only way out, so tools that do not speak HTTP proxies
+**In Secure Mode** the proxy is all the network there is, and `HTTP_PROXY`,
+`HTTPS_PROXY` and `ALL_PROXY` point to it. On Linux the sandbox has no network
+of its own: a relay inside it (the optine binary started as the relay) listens
+on `127.0.0.1:3128` and forwards to the proxy. On macOS and Windows the proxy
+listens on a loopback port that only the sandbox has the password for, and the
+system blocks every other connection. The proxy is the only way out, so tools that do not speak HTTP proxies
 (plain ssh, raw sockets, UDP, most database drivers) cannot connect. Secure
 Mode ignores `/network` and always asks.
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
 	"github.com/shtmthw/optine/internal/harnessSnapshotter"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Secure Mode never snapshots the workspace per run, since the agent never
@@ -106,7 +107,7 @@ func (sb *Sandbox) restoreStaged(m map[string]entry) error {
 				return err
 			}
 		case "symlink":
-			if err := os.Symlink(e.Target, dst); err != nil {
+			if err := platform.Symlink(e.Target, dst); err != nil {
 				return err
 			}
 		case "file":
@@ -406,7 +407,7 @@ func (sb *Sandbox) restageEntry(p string, e entry) error {
 		}
 		return os.Chmod(dst, e.Mode)
 	case "symlink":
-		return os.Symlink(e.Target, dst)
+		return platform.Symlink(e.Target, dst)
 	case "file":
 		data, err := harnessSnapshotter.GetObject(sb.store(), e.Hash)
 		if err != nil {

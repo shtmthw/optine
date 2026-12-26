@@ -1,13 +1,16 @@
-// Package harnessSandbox is Secure Mode: bash runs under bubblewrap with the
-// real workspace (A) as the read-only lower layer of an overlay, so every
-// change the agent makes lands in a staging dir (B) outside the workspace.
-// Nothing reaches A until the user reviews it and accepts it (see Review and
-// Merge).
+// Package harnessSandbox is Secure Mode: bash runs in a sandbox that cannot
+// write the real workspace (A), so every change the agent makes lands in a
+// staging dir (B) outside it. Nothing reaches A until the user reviews it and
+// accepts it (see Review and Merge).
 //
-// Each bash command is its own sandbox and mounts the overlay only for its
-// own lifetime; B persists between commands. Everything that reads or
-// writes B holds the sandbox's lock, so at most one overlay uses B at a time
-// and B is never changed while it is mounted.
+// On Linux the sandbox is bubblewrap with an overlay of B over A. macOS and
+// Windows have no overlay to mount: there a command works in a copy of B over
+// A, and optine stages what it changed (see mirror). The rest of the package
+// knows only A and B, and is the same everywhere.
+//
+// Each bash command is its own sandbox; B persists between commands.
+// Everything that reads or writes B holds the sandbox's lock, so at most one
+// command runs at a time and B never changes under it.
 package harnessSandbox
 
 import (
@@ -18,25 +21,27 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/shtmthw/optine/internal/harnessPermissions"
-	"github.com/shtmthw/optine/internal/harnessProxy"
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 // Sandbox is Secure Mode for one session.
 type Sandbox struct {
-	Session  string   // the session it belongs to
-	Root     string   // A: the real workspace, symlinks resolved
-	Dir      string   // <config dir>/sandboxes/<session>
-	Upper    string   // B: the staged changes, the overlay's upper dir
-	Work     string   // overlayfs's own scratch dir, on B's filesystem
-	Cache    string   // tool caches, mounted at ~/.cache inside the sandbox
-	Bwrap    string   // the bubblewrap binary
-	Version  string   // `bwrap --version`
-	ReadOnly []string // extra read-only paths from home that exist
+	Session   string   // the session it belongs to
+	Root      string   // A: the real workspace, symlinks resolved
+	Dir       string   // <config dir>/sandboxes/<session>
+	Upper     string   // B: the staged changes
+	Work      string   // Linux: overlayfs's own scratch dir, on B's filesystem
+	Cache     string   // tool caches, kept between commands
+	Tool      string   // what isolates the commands: the bubblewrap binary, or its counterpart
+	Version   string   // its name and version, for the user
+	ReadOnly  []string // extra read-only paths from home that exist
+	Localhost bool     // macOS, Windows: commands may use this machine's own ports
 
-	mu sync.Mutex // held while B is mounted, read or changed
+	copy *mirror // macOS, Windows: where commands run
+
+	mu sync.Mutex // held while a command runs and while B is read or changed
 }
 
 var (
@@ -53,10 +58,23 @@ func Active() *Sandbox {
 
 // Deactivate stops routing tools through the sandbox, when its session is
 // left. It does not turn Secure Mode off for that session.
-func Deactivate() {
+func Deactivate() { activate(nil) }
+
+// activate makes sb the active sandbox and cleans up after the one before.
+func activate(sb *Sandbox) {
 	activeMu.Lock()
-	defer activeMu.Unlock()
-	active = nil
+	old := active
+	active = sb
+	activeMu.Unlock()
+
+	if old != nil {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		if old.copy != nil {
+			old.copy.close()
+			old.copy = nil
+		}
+	}
 }
 
 // Enable checks the platform and makes session's sandbox the active one.
@@ -78,187 +96,115 @@ func Enable(session, workspace string) (*Sandbox, error) {
 		return nil, errors.New("secure mode: optine config dir unavailable")
 	}
 	configDir := filepath.Dir(sandboxes)
-	if real, err := filepath.EvalSymlinks(configDir); err == nil {
+	if real, err := platform.EvalSymlinks(configDir); err == nil {
 		configDir = real
 	}
 	// overlayfs refuses overlapping layers, and B or the allowlist inside the
-	// workspace would be writable from the sandbox.
+	// workspace would be in the sandbox's reach.
 	if harnessPermissions.InsideRoot(root, configDir) || harnessPermissions.InsideRoot(configDir, root) {
 		return nil, fmt.Errorf("secure mode: the workspace %s and optine's config dir %s overlap", root, configDir)
 	}
 
-	readOnly, err := readOnlyPaths(root)
+	cfg, err := loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	readOnly, err := readOnlyPaths(cfg.ReadOnly, root)
 	if err != nil {
 		return nil, err
 	}
 
-	bwrap, version, err := Check()
+	tool, version, err := Check()
 	if err != nil {
 		return nil, err
 	}
 
 	dir := filepath.Join(sandboxes, session)
 	sb := &Sandbox{
-		Session:  session,
-		Root:     root,
-		Dir:      dir,
-		Upper:    filepath.Join(dir, "upper"),
-		Work:     filepath.Join(dir, "work"),
-		Cache:    filepath.Join(dir, "cache"),
-		Bwrap:    bwrap,
-		Version:  version,
-		ReadOnly: readOnly,
+		Session:   session,
+		Root:      root,
+		Dir:       dir,
+		Upper:     filepath.Join(dir, "upper"),
+		Cache:     filepath.Join(dir, "cache"),
+		Tool:      tool,
+		Version:   version,
+		ReadOnly:  readOnly,
+		Localhost: cfg.Localhost,
 	}
-	for _, d := range []string{sb.Upper, sb.Work, sb.Cache} {
+	for _, d := range []string{sb.Upper, sb.Cache} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("secure mode: %w", err)
 		}
 	}
-
-	activeMu.Lock()
-	active = sb
-	activeMu.Unlock()
+	// The sandbox's rules are about real paths.
+	if sb.Cache, err = platform.EvalSymlinks(sb.Cache); err != nil {
+		return nil, fmt.Errorf("secure mode: %w", err)
+	}
+	if err := sb.prepare(); err != nil {
+		if sb.copy != nil {
+			sb.copy.close()
+		}
+		return nil, fmt.Errorf("secure mode: %w", err)
+	}
+	activate(sb)
 
 	return sb, nil
 }
 
-// Exec runs command in the sandbox with the workspace overlay mounted, through
-// the same exec path as Casual Mode bash (timeout, process-group kill, output
-// cap). Its network is the proxy, reached through the relay.
-//
-// The relay is this binary (os.Executable). A test binary that runs Exec must
-// hand harnessProxy.RelayArg to harnessProxy.Relay in its TestMain.
-func (sb *Sandbox) Exec(ctx context.Context, command string, timeout time.Duration) (string, int) {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
+// runInCopy brings the copy of the workspace up to date, has start run the
+// command there and stages what it changed.
+func (sb *Sandbox) runInCopy(ctx context.Context, command string, start func(command string) (string, int)) (string, int) {
+	m := sb.copy
+	if m == nil {
+		return "not run: the sandbox was closed", -1
+	}
 
-	socket, err := harnessProxy.SecureSocket()
+	skipped, err := m.sync(ctx, sb.FS().(view))
+	if err == nil {
+		err = m.clearScratch()
+	}
 	if err != nil {
-		return "not run: " + err.Error(), -1
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return "not run: cannot find the optine binary for the network relay: " + err.Error(), -1
+		return "not run: cannot prepare the sandbox's copy of the workspace: " + err.Error(), -1
 	}
 
-	argv := sb.args(sb.Root, sb.Upper, sb.Work, exe, socket)
-	argv = append(argv, "--chdir", relayDir, relayBin, harnessProxy.RelayArg, relaySocket, harnessProxy.RelayAddr, sb.Root, "--", "bash", "-c", command)
+	text, code := start(m.paths.toRun(command))
+	text = m.paths.toHost(text)
 
-	return launch(ctx, argv, sb.Root, sb.env(), timeout)
-}
-
-// launch runs a bwrap command line from args with the seccomp filter it names.
-func launch(ctx context.Context, argv []string, dir string, env []string, timeout time.Duration) (string, int) {
-	filter, err := seccompFile()
-	if err != nil {
-		return "not run: cannot set up the system call filter: " + err.Error(), -1
+	if len(skipped) > 0 {
+		text += fmt.Sprintf("\n[not in the sandbox, because they could not be read: %s]", summary(skipped))
 	}
-	defer filter.Close()
-
-	return harnessPermissions.ExecContext(ctx, argv, dir, env, timeout, filter)
-}
-
-// Paths of the relay inside the sandbox.
-const (
-	relayDir    = "/run/optine"
-	relayBin    = relayDir + "/optine"
-	relaySocket = relayDir + "/proxy.sock"
-)
-
-// systemDirs are mounted read-only, or recreated as the same symlinks.
-var systemDirs = []string{"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"}
-
-// etcEntries are the /etc files tools need: users, name service setup, the
-// dynamic linker cache, time zone and the CA certificates HTTPS verifies
-// against through the proxy.
-var etcEntries = []string{
-	"/etc/ssl", "/etc/ca-certificates", "/etc/pki", "/etc/crypto-policies",
-	"/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
-	"/etc/localtime", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
-	"/etc/alternatives", "/etc/mime.types", "/etc/protocols", "/etc/services",
-	"/etc/os-release",
-}
-
-// args is the bwrap command line up to the command itself. The overlay of
-// lower over upper is mounted at root, the workspace's real path, so
-// absolute paths work the same inside. exe and socket are bound in for the
-// relay when set. The caller adds --chdir and runs it with launch, which
-// passes the seccomp filter.
-//
-// Never bound: the optine config dir, B other than through the overlay, and
-// anything in home except the configured read-only paths. Home itself is an
-// empty tmpfs.
-func (sb *Sandbox) args(root, upper, work, exe, socket string) []string {
-	a := []string{sb.Bwrap,
-		"--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-net", "--unshare-uts", "--unshare-cgroup-try",
-		"--disable-userns", "--die-with-parent", "--new-session",
-		"--seccomp", seccompFD,
-		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-	}
-
-	for _, d := range systemDirs {
-		fi, err := os.Lstat(d)
-		switch {
-		case err != nil:
-		case fi.Mode()&os.ModeSymlink != 0:
-			if target, err := os.Readlink(d); err == nil {
-				a = append(a, "--symlink", target, d)
-			}
-		case fi.IsDir():
-			a = append(a, "--ro-bind", d, d)
+	if err := m.harvest(sb); err != nil {
+		text += "\n[some changes of this command could not be staged: " + err.Error() + "]"
+		if code == 0 {
+			code = -1
 		}
 	}
-	for _, e := range etcEntries {
-		a = append(a, "--ro-bind-try", e, e)
-	}
 
-	if home := homeDir(); home != "" {
-		a = append(a, "--tmpfs", home)
-		if raw, err := os.UserHomeDir(); err == nil && raw != home {
-			a = append(a, "--symlink", home, raw) // $HOME itself is a symlink
-		}
-		for _, p := range sb.ReadOnly {
-			a = append(a, "--ro-bind", p, p)
-		}
-		a = append(a, "--bind", sb.Cache, filepath.Join(home, ".cache"))
-	}
-
-	if exe != "" && socket != "" {
-		a = append(a, "--ro-bind", exe, relayBin, "--ro-bind", socket, relaySocket)
-	}
-
-	// Everything not mounted writable above (/tmp, home's tmpfs, the cache
-	// and the overlay) is read-only, including the sandbox's own root.
-	return append(a, "--overlay-src", root, "--overlay", upper, work, root, "--remount-ro", "/")
+	return text, code
 }
 
-// env is CleanEnv with TMPDIR on the sandbox's own /tmp, the proxy variables
-// pointing at the relay, and every tool cache under the sandbox's cache dir.
-func (sb *Sandbox) env() []string {
-	var env []string
-	for _, kv := range harnessPermissions.CleanEnv() {
-		if !strings.HasPrefix(kv, "TMPDIR=") {
-			env = append(env, kv)
-		}
-	}
-	env = append(env, "TMPDIR=/tmp")
-	env = append(env, harnessProxy.Env("http://"+harnessProxy.RelayAddr)...)
-
-	if home := homeDir(); home != "" {
-		cache := filepath.Join(home, ".cache")
-		env = append(env,
-			"XDG_CACHE_HOME="+cache,
-			"GOCACHE="+filepath.Join(cache, "go-build"),
-			"GOMODCACHE="+filepath.Join(cache, "go-mod"),
-			"npm_config_cache="+filepath.Join(cache, "npm"),
-			"YARN_CACHE_FOLDER="+filepath.Join(cache, "yarn"),
-			"BUN_INSTALL_CACHE_DIR="+filepath.Join(cache, "bun"),
-			"PIP_CACHE_DIR="+filepath.Join(cache, "pip"),
-			"CARGO_HOME="+filepath.Join(cache, "cargo"),
-		)
+// summary lists the first few names.
+func summary(names []string) string {
+	const most = 10
+	if len(names) <= most {
+		return strings.Join(names, ", ")
 	}
 
-	return env
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), len(names)-most)
+}
+
+// cacheEnv keeps every tool's cache in dir.
+func cacheEnv(dir string) []string {
+	return []string{
+		"XDG_CACHE_HOME=" + dir,
+		"GOCACHE=" + filepath.Join(dir, "go-build"),
+		"GOMODCACHE=" + filepath.Join(dir, "go-mod"),
+		"npm_config_cache=" + filepath.Join(dir, "npm"),
+		"YARN_CACHE_FOLDER=" + filepath.Join(dir, "yarn"),
+		"BUN_INSTALL_CACHE_DIR=" + filepath.Join(dir, "bun"),
+		"PIP_CACHE_DIR=" + filepath.Join(dir, "pip"),
+		"CARGO_HOME=" + filepath.Join(dir, "cargo"),
+	}
 }
 
 func homeDir() string {
@@ -266,7 +212,7 @@ func homeDir() string {
 	if err != nil {
 		return ""
 	}
-	if real, err := filepath.EvalSymlinks(home); err == nil {
+	if real, err := platform.EvalSymlinks(home); err == nil {
 		return real
 	}
 

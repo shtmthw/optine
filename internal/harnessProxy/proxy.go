@@ -4,21 +4,27 @@
 // while a bash command runs. Hosts are resolved only after a request is
 // allowed, and every decision goes to the audit log.
 //
-// In Secure Mode the sandbox has no network at all; a relay inside it
-// forwards 127.0.0.1:RelayPort to this proxy's unix socket, so the proxy is
-// the only way out. In Casual Mode bash is only pointed at the proxy through
-// the proxy environment variables, which tools are free to ignore.
+// In Secure Mode the proxy is the only way out. On Linux the sandbox has no
+// network at all, and a relay inside it forwards 127.0.0.1:RelayPort to this
+// proxy's unix socket. On macOS and Windows the system lets a sandboxed
+// command connect to one loopback listener of this proxy and nothing else. In
+// Casual Mode bash is only pointed at the proxy through the proxy environment
+// variables, which tools are free to ignore.
 package harnessProxy
 
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +66,10 @@ var (
 	secureOnce   sync.Once
 	secureSocket string
 	secureErr    error
+
+	secureURLOnce sync.Once
+	secureURL     string
+	secureURLErr  error
 )
 
 // SetWorkspace selects the workspace whose allow and deny lists apply.
@@ -122,7 +132,7 @@ func CasualURL() (string, error) {
 			casualErr = fmt.Errorf("starting the network proxy: %w", err)
 			return
 		}
-		go serve(ln, false)
+		go serve(ln, false, "")
 		casualURL = "http://" + ln.Addr().String()
 	})
 
@@ -147,16 +157,65 @@ func SecureSocket() (string, error) {
 			secureErr = fmt.Errorf("starting the network proxy: %w", err)
 			return
 		}
-		go serve(ln, true)
+		go serve(ln, true, "")
 		secureSocket = path
 	})
 
 	return secureSocket, secureErr
 }
 
-func serve(ln net.Listener, secure bool) {
+// SecureURL starts, once, the loopback listener for sandboxes that have no
+// network of their own (macOS, Windows), and returns its URL. The sandbox lets
+// a command connect to nothing else. Other programs on this machine can
+// connect too, and would get what the user allowed bash, so the URL holds a
+// password.
+func SecureURL() (string, error) {
+	secureURLOnce.Do(func() {
+		ln, err := listenSecure()
+		if err != nil {
+			secureURLErr = fmt.Errorf("starting the network proxy: %w", err)
+			return
+		}
+		login := "optine:" + rand.Text()
+		go serve(ln, true, login)
+		secureURL = "http://" + login + "@" + ln.Addr().String()
+	})
+
+	return secureURL, secureURLErr
+}
+
+// SecurePorts are the ports SecureURL listens on where the sandbox's firewall
+// rules have to name them beforehand (Windows): the first free one of these.
+// They are below the range the system hands out by itself.
+var SecurePorts = [2]uint16{41840, 41871}
+
+func listenSecure() (ln net.Listener, err error) {
+	if runtime.GOOS != "windows" {
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+	for port := SecurePorts[0]; port <= SecurePorts[1]; port++ {
+		if ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return ln, nil
+		}
+	}
+
+	return nil, err
+}
+
+// serve answers on ln. login, when set, is the user:password every request
+// has to carry.
+func serve(ln net.Listener, secure bool, login string) {
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte(login))
 	srv := &http.Server{
-		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handle(w, r, secure) }),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got := r.Header.Get("Proxy-Authorization")
+			if login != "" && subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+				w.Header().Set("Proxy-Authenticate", `Basic realm="optine"`)
+				http.Error(w, "optine proxy: use the proxy URL in the environment, with its password", http.StatusProxyAuthRequired)
+				return
+			}
+			handle(w, r, secure)
+		}),
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	_ = srv.Serve(ln)

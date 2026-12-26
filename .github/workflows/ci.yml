@@ -21,6 +21,10 @@ jobs:
       run:
         shell: bash
 
+    # Without a working sandbox the Secure Mode tests fail instead of skipping.
+    env:
+      OPTINE_REQUIRE_SECURE: "1"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -38,11 +42,19 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Install bubblewrap
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq bubblewrap
+
+      - name: Set up Secure Mode
+        if: runner.os == 'Windows'
+        run: go run ./cmd/agent sandbox-setup
+
       - name: Test
         run: go test ./...
 
       - name: Race detector
-        run: go test -race ./...
+        run: go test -race -timeout 30m ./... # every command is slow there on Windows
 
       - name: Build
         run: go build ./...

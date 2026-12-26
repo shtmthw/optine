@@ -3,10 +3,11 @@ package harnessSandbox
 import (
 	"bytes"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/shtmthw/optine/internal/platform"
 )
 
 const (
@@ -42,7 +43,7 @@ func (sb *Sandbox) Show(c Change) (notes, diff []string) {
 
 	// The workspace's symlink, when the change deletes or replaces one.
 	oldLink, wasLink := "", false
-	if fi, err := sb.lstatA(filepath.FromSlash(c.Path)); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+	if fi, err := sb.lstatA(filepath.FromSlash(c.Path)); err == nil && platform.IsLink(filepath.Join(sb.Root, filepath.FromSlash(c.Path)), fi) {
 		target, err := os.Readlink(filepath.Join(sb.Root, filepath.FromSlash(c.Path)))
 		oldLink, wasLink = target, err == nil
 	}
