@@ -240,3 +240,25 @@ func TestResumeSessionReturnsSavedTranscript(t *testing.T) {
 		t.Fatalf("unexpected transcript: %+v", entries)
 	}
 }
+
+// optine creates auth.json empty on its first start, so /remote before any
+// /connect has to ask for a key instead of calling the file broken.
+func TestRemoteWithoutKeysAsksForOne(t *testing.T) {
+	for name, content := range map[string]*string{"empty": new(string), "missing": nil} {
+		t.Run(name, func(t *testing.T) {
+			freshAuth(t)
+			if content != nil {
+				if err := os.WriteFile(harnessPermissions.AuthPath, []byte(*content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := filterModelProviderAvailability(reader("")); err == nil || !strings.Contains(err.Error(), "run /connect") {
+				t.Errorf("/remote: %v", err)
+			}
+			if err := checkProviderAvailability("Openrouter", "m"); err == nil || !strings.Contains(err.Error(), "run /connect") {
+				t.Errorf("/resume: %v", err)
+			}
+		})
+	}
+}
