@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,8 @@ var globalRemoteClient = &http.Client{
 	Timeout: 25 * time.Second,
 }
 
+// ValidateOpenRouterKey proves that the key works, loads the catalog, and
+// returns the model /remote starts on.
 func ValidateOpenRouterKey(apiKey string) (dataTypes.OpenRouterModel, error) {
 	req, err := http.NewRequest(
 		http.MethodGet,
@@ -36,12 +39,20 @@ func ValidateOpenRouterKey(apiKey string) (dataTypes.OpenRouterModel, error) {
 
 	switch resp.StatusCode {
 	case http.StatusOK:
+		var key struct {
+			Data struct {
+				FreeTier bool `json:"is_free_tier"`
+			} `json:"data"`
+		}
+		// The key is good either way; this only decides where to start.
+		_ = json.NewDecoder(resp.Body).Decode(&key)
+
 		allModels, err := getOpenRouterConfigData(apiKey)
 		if err != nil {
 			return dataTypes.OpenRouterModel{}, err
 		}
 		AllOpenrouterModels = allModels
-		return allModels[0], nil
+		return firstOpenRouterModel(allModels, key.Data.FreeTier), nil
 
 	case http.StatusUnauthorized:
 		return dataTypes.OpenRouterModel{}, fmt.Errorf("invalid OpenRouter API key")
@@ -52,6 +63,29 @@ func ValidateOpenRouterKey(apiKey string) (dataTypes.OpenRouterModel, error) {
 	default:
 		return dataTypes.OpenRouterModel{}, fmt.Errorf("OpenRouter returned unexpected status: %s", resp.Status)
 	}
+}
+
+// firstOpenRouterModel picks the model a session starts on: the first one
+// listed, or for an account without credits the first free one that calls
+// tools and also writes text. A paid model would refuse that account's first
+// message, and a free model that only returns tool calls never answers; the
+// catalog lists no max_tokens for those.
+func firstOpenRouterModel(models []dataTypes.OpenRouterModel, freeTier bool) dataTypes.OpenRouterModel {
+	if !freeTier {
+		return models[0]
+	}
+
+	for _, needs := range [][]string{{"tools", "max_tokens"}, {"tools"}, nil} {
+		for _, m := range models {
+			free := m.Pricing.Prompt == "0" && m.Pricing.Completion == "0"
+			lacks := func(p string) bool { return !slices.Contains(m.SupportedParameters, p) }
+			if free && !slices.ContainsFunc(needs, lacks) {
+				return m
+			}
+		}
+	}
+
+	return models[0]
 }
 
 func getOpenRouterConfigData(apiKey string) ([]dataTypes.OpenRouterModel, error) {

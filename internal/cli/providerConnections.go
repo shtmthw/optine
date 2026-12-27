@@ -3,10 +3,8 @@ package cli
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -70,22 +68,14 @@ var modelProviders = map[string]struct{}{
 }
 
 func filterModelProviderAvailability(reader *bufio.Reader) error {
-	authPath := harnessPermissions.AuthPath
-	var fileContent dataTypes.AuthConfig
-
-	data, err := os.ReadFile(authPath)
+	auth, err := harnessPermissions.ReadAuth()
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", authPath, err)
+		return err
 	}
 
-	jsonErr := json.Unmarshal(data, &fileContent)
-	if jsonErr != nil {
-		return fmt.Errorf("%s is not valid JSON: %w", authPath, jsonErr)
-	}
+	supportedProviderList := make([]string, 0, len(auth.Connections))
 
-	supportedProviderList := make([]string, 0, len(fileContent.Connections))
-
-	for provider := range fileContent.Connections {
+	for provider := range auth.Connections {
 		if _, ok := modelProviders[strings.ToLower(provider)]; !ok {
 			continue
 		}
@@ -108,7 +98,7 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 		return err
 	}
 
-	apiKey := fileContent.Connections[strings.ToLower(selectedConnection)].APIKey
+	apiKey := auth.Connections[strings.ToLower(selectedConnection)].APIKey
 
 	authErr := checkApiAuthentication(reader, strings.ToLower(selectedConnection), apiKey)
 	if authErr != nil {

@@ -510,3 +510,35 @@ func TestModelProviderCallsHonorContext(t *testing.T) {
 		})
 	}
 }
+
+// A key without credits must not start on a model it cannot pay for.
+func TestOpenRouterStartsOnAModelTheKeyCanUse(t *testing.T) {
+	catalog := `{"data": [
+		{"id": "paid", "supported_parameters": ["tools"], "pricing": {"prompt": "0.000001", "completion": "0.000002"}},
+		{"id": "free-no-tools", "pricing": {"prompt": "0", "completion": "0"}},
+		{"id": "free-only-tool-calls", "supported_parameters": ["tool_choice", "tools"], "pricing": {"prompt": "0", "completion": "0"}},
+		{"id": "free", "supported_parameters": ["max_tokens", "tools"], "pricing": {"prompt": "0", "completion": "0"}}
+	]}`
+
+	for _, tc := range []struct{ key, want string }{
+		{`{"data": {"is_free_tier": true}}`, "free"},
+		{`{"data": {"is_free_tier": false}}`, "paid"},
+		{`{}`, "paid"},
+	} {
+		stubProvider(t, &globalRemoteClient, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/key" {
+				_, _ = io.WriteString(w, tc.key)
+				return
+			}
+			_, _ = io.WriteString(w, catalog)
+		})
+
+		model, err := ValidateOpenRouterKey("sk")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model.ID != tc.want {
+			t.Errorf("key %s starts on %s, want %s", tc.key, model.ID, tc.want)
+		}
+	}
+}
