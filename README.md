@@ -3,6 +3,7 @@
 # optine
 
 **A remote- and local-friendly agent harness for the terminal that bends itself to fit the model, the machine and the job.**
+**Live: https://optine.podu.dev/**
 
 [![CI](https://github.com/shtmthw/optine/actions/workflows/ci.yml/badge.svg)](https://github.com/shtmthw/optine/actions/workflows/ci.yml)
 ![Go 1.27.4](https://img.shields.io/badge/go-1.27.4-00ADD8)
