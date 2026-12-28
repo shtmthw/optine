@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -67,6 +68,13 @@ var modelProviders = map[string]struct{}{
 	"anthropic":  {},
 }
 
+// sharedModelEnv is set on a machine that comes with a model, such as the
+// website's browser sessions. The model answers as vLLM on localhost:8000, and
+// /remote starts on it when no key is saved instead of asking for one. /local
+// starts on it right away if it is also the only model in Ollama.
+const sharedModelEnv = "OPTINE_SHARED_MODEL"
+
+// filterModelProviderAvailability runs /remote.
 func filterModelProviderAvailability(reader *bufio.Reader) error {
 	auth, err := harnessPermissions.ReadAuth()
 	if err != nil {
@@ -83,6 +91,9 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 	}
 
 	if len(supportedProviderList) == 0 {
+		if os.Getenv(sharedModelEnv) != "" {
+			return startVLLM(false)
+		}
 		return fmt.Errorf("no model provider keys saved yet; run /connect and add an OpenRouter, OpenAI or Anthropic key")
 	}
 
@@ -111,7 +122,7 @@ func filterModelProviderAvailability(reader *bufio.Reader) error {
 	return nil
 }
 
-// runSession is a variable so tests can see what /remote starts. It is set in
+// runSession is a variable so tests can see what /local and /remote start. It is set in
 // init because RunAgentSession leads back to /remote.
 var runSession func(providerName, modelName string, nativeToolCalling bool, contextLimit int, sessionUID string, fromCLI, localOnly bool) error
 

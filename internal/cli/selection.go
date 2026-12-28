@@ -83,9 +83,12 @@ func selectProvider(reader *bufio.Reader) error {
 			return errors.New("Ollama has no models yet; pull one with `ollama pull <model>` and try again")
 		}
 
-		selectedModel, err := selectModel(modelSlice, reader)
-		if err != nil {
-			return err
+		// A shared model is the only one there is, so there is nothing to ask.
+		selectedModel := modelSlice[0]
+		if os.Getenv(sharedModelEnv) == "" || len(modelSlice) > 1 {
+			if selectedModel, err = selectModel(modelSlice, reader); err != nil {
+				return err
+			}
 		}
 
 		modelMetaData, err := provider.OllamaGetModelMetaData(context.Background(), selectedModel)
@@ -109,34 +112,40 @@ func selectProvider(reader *bufio.Reader) error {
 		}
 
 		launcherOut.ok("%s loaded (%d token context)", selectedModel, ctxLimit)
-		return RunAgentSession("Ollama", selectedModel, hasTools, ctxLimit, "", false, true)
+		return runSession("Ollama", selectedModel, hasTools, ctxLimit, "", false, true)
 
 	case "vLLM":
-		modelName, err := provider.VLLMGetModelData(context.Background())
-		if err != nil {
-			return fmt.Errorf("cannot reach vLLM on localhost:8000 (is the server running?): %w", err)
-		}
-
-		var nativeToolCall bool
-		if err := withSpinner(fmt.Sprintf("Checking %s for tool calling", modelName), func() error {
-			ok, err := provider.VLLMRunSmokeTest(context.Background(), modelName)
-			nativeToolCall = ok
-			return err
-		}); err != nil {
-			return fmt.Errorf("vLLM tool-calling check for %s: %w", modelName, err)
-		}
-
-		reportToolSupport(modelName, nativeToolCall)
-
-		contextLimit, err := provider.VLLMGetModelContextLength(context.Background())
-		if err != nil {
-			launcherOut.warn("could not read the vLLM context window (%v); using the default", err)
-		}
-
-		return RunAgentSession("vLLM", modelName, nativeToolCall, contextLimit, "", false, true)
+		return startVLLM(true)
 	}
 
 	return nil
+}
+
+// startVLLM starts a session on the model the server on localhost:8000 has
+// loaded.
+func startVLLM(localOnly bool) error {
+	modelName, err := provider.VLLMGetModelData(context.Background())
+	if err != nil {
+		return fmt.Errorf("cannot reach vLLM on localhost:8000 (is the server running?): %w", err)
+	}
+
+	var nativeToolCall bool
+	if err := withSpinner(fmt.Sprintf("Checking %s for tool calling", modelName), func() error {
+		ok, err := provider.VLLMRunSmokeTest(context.Background(), modelName)
+		nativeToolCall = ok
+		return err
+	}); err != nil {
+		return fmt.Errorf("vLLM tool-calling check for %s: %w", modelName, err)
+	}
+
+	reportToolSupport(modelName, nativeToolCall)
+
+	contextLimit, err := provider.VLLMGetModelContextLength(context.Background())
+	if err != nil {
+		launcherOut.warn("could not read the vLLM context window (%v); using the default", err)
+	}
+
+	return runSession("vLLM", modelName, nativeToolCall, contextLimit, "", false, localOnly)
 }
 
 // reportToolSupport tells the user which tool protocol the session will use.
