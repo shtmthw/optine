@@ -28,6 +28,11 @@ tool calling (see [providers](../provider/README.md)), reads its context
 window (Ollama loads the model to do this), and checks which `/effort`
 levels it accepts.
 
+A machine can come with a model for whoever uses it, as the website's browser
+sessions do: with `OPTINE_SHARED_MODEL=1` set and no key saved, `/remote`
+starts on the vLLM server on `localhost:8000` instead of asking for a key, and
+`/local` does not ask which Ollama model to use when there is only one.
+
 Without a terminal (piped input), the launcher falls back to plain lines and
 numbered lists.
 
